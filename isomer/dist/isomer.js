@@ -662,15 +662,15 @@ return /******/ (function(modules) { // webpackBootstrap
 	   * on the dot product between the light source vector and normal.
 	   */
 	  var brightness = Vector.dotProduct(normal, this.lightAngle);
-	  //----- turn off the light effect
+	  //----- turn off the light effect -- added by RyanG----\/
 	  var color;
 	  if(shade){
 		color = baseColor.lighten(brightness * this.colorDifference, this.lightColor);
 	  }else{
 		color = baseColor;
 	  }
-	  //-------
-	  //color = baseColor.lighten(brightness * this.colorDifference, this.lightColor);
+	  //------------------------------------------------------/\S
+	  
 	  this.canvas.path(path.points.map(this._translatePoint.bind(this)), color);
 	};
 
