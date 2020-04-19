@@ -20,7 +20,7 @@ const BOUNDHEIGHT = PLAYERHEIGHT / 2;
 const VALIDWIDTH = WORLDWIDTH - BOUNDWIDTH;
 const VALIDHEIGHT = WORLDHEIGHT - BOUNDHEIGHT;
 //init Lets---------------------------------------------
-let fps =0;
+let fps = 0;
 let speed = DEFAULTSPEED;
 let diagonalSpeed = DEFAULTSPEED / 2;
 let rotate = 0;
@@ -28,35 +28,35 @@ let keysPressed = {};
 //Init varsS--------------------------------------------
 //----canvas'-----------------------------------------\/
 var clickField = new Isomer(CLICKFIELD);
-var clickFieldCTX = CLICKFIELD.getContext('2d', {alpha : false});
+var clickFieldCTX = CLICKFIELD.getContext('2d', { alpha: false });
 var clickFieldCanvasRect = CLICKFIELD.getBoundingClientRect();
-
 //--------
 var background = new Isomer(BACKGROUND);
-var backgroundCTX = BACKGROUND.getContext('2d', {alpha : false});
+var backgroundCTX = BACKGROUND.getContext('2d', { alpha: false });
 //---------
 var effects = new Isomer(MIDDLEGROUND);
 var effectsCTX = MIDDLEGROUND.getContext('2d');
 //---------
 var iso = new Isomer(FOREGROUND);
-var isoCTX = FOREGROUND.getContext('2d',{alpha : false});
-
+var isoCTX = FOREGROUND.getContext('2d', { alpha: false });
 //----canvas'-----------------------------------------/\
 //var charX, charY, charZ, charLastX, charLastY, charLastZ, charCurrentX, charCurrentY, charCurrentZ, lastCall = 0;
 var cells = {}; //holds a list of the x, y and color value of each cell to detect clicks
 var lastFrameTimeMs = 0; //time since last frame run by browser/
 var backgroundObjects = {}; //objects to be drawn on screen , draw index decided by position
+var effectsObjects = {};
 var foreGroundObjects = {};
 var effectsObjects = {};
 var lastCall = 0; //for throttle function
 //----Character vars-----------------------------------\/
-var wallColor = new Color(0,0,0);
+var wallColor = new Color(117, 20, 0);
 var charColor = new Color(20, 20, 20);
-var shadowColor = new Color(0,0,0,0.05);
+var shadowColor = new Color(0, 0, 0, 0.05);
 var jumping = false;
 var crtlJumping = false;
 var jumpCounter = 0;
 var jumpIncreaseZ = Math.PI / 100;
+var offset = -10;
 var charX = 0;
 var charY = 0;
 var charZ = 0;
@@ -73,30 +73,42 @@ var lastClickY = 1440;
 //-------------------------------GAME AREA---------------------------------------------\/
 //Init Game
 function startGame() {
+  //----add listeners----------------------------------------------
   window.addEventListener('keyup', handleKeyUp);
   window.addEventListener('keydown', throttle(handleKeyDown, 100));
-  //CLICKFIELD.addEventListener('click', handleWorldClick);
-  //CLICKFIELD.addEventListener('contextmenu', handleWorldRightClick);
   CANVASWRAPPER.addEventListener('click', handleWorldClick);
   CANVASWRAPPER.addEventListener('contextmenu', handleWorldRightClick);
-  backgroundObjects['background'] = function(){
-    makeCell(22,22,0,new Color(150,150,150),background)
-    makeGrid(21, 21, 0, new Color(111, 111, 111, 1), background);
-    background.add(Shape.Prism(new Point(0,0,charZ), 1, 1, 0), shadowColor, false);
+  //---------------------------------------------------------------
+  //------Add objects that will be put on screen-------------------
+  backgroundObjects['background'] = function () {
+    makeCell(40, 40, 1, new Color(150, 150, 150), background, true, offset);
+    makeGrid(40, 40, 0, new Color(111, 111, 111, 1), background, offset);
+    //makeCell(20.5, 20.5, 0.5, new Color(160, 160, 160), background, true, -5.5);
+   // makeCell(19, 19, 0.5, new Color(160, 160, 160), background, true, -4.5);
+    background.add(Shape.Prism(new Point (-0.5 + charX,-0.5 + charY, charZ -6.75),20,20,0.25),new Color(160, 160, 160));
+    makeGrid(20, 20, 0, new Color(111, 111, 111, 1), background, -4);
+    background.add(Shape.Prism(new Point (charX, charY, charZ -6.25),18,18,0.25),new Color(170, 170, 170));
+    makeGrid(18.25, 18.25, 0, new Color(111, 111, 111, 1), background, -3.5);
+   
+    background.add(Shape.Prism(new Point(0, 0, charZ), 1, 1, 0), shadowColor, false);
   }
-  backgroundObjects['walls'] = function(){
-    background.add(Shape.Prism(new Point(22 + charX, charY, charZ), 1, 23, 4), wallColor, true);
-    background.add(Shape.Prism(new Point( charX, 22+ charY, charZ), 5, 1, 4), wallColor, true);
-    background.add(Shape.Prism(new Point( 12 +charX, 22 + charY, charZ), 10, 1, 4), wallColor, true);
+  backgroundObjects['walls'] = function () {
+    background.add(Shape.Prism(new Point(40 + charX, charY + 1, charZ + offset - 10), 1, 40, 4), wallColor, true);
+    background.add(Shape.Prism(new Point(charX + 1, 40 + charY, charZ + offset - 10), 39, 1, 4), wallColor, true);
   }
+  //------Make a field of unique colors correspondinng to each x and y coordinate on screen and store result in object
   makeClickCells(32, 32, 0, clickField);
+  //---Add objects to scene
   for (let [key, value] of Object.entries(backgroundObjects)) {
     value();
   }
-  
-  iso.add(Shape.Prism(new Point(0, 0, 0), 1, 1, 2), charColor, true);
-  //makeGrid(16, 16, 8, new Color(10, 10, 10, 1), background);  
-
+  //----add the character to screen 
+  //iso.add(Shape.Prism(new Point(0, 0, 0), 1, 1, 2), charColor, true);
+  iso.add(Shape.Prism(new Point(0.5, 0.8, 0), 0.2, 0.2, 0.7), charColor, true);
+  iso.add(Shape.Prism(new Point(0.5, 0, 0), 0.2, 0.2, 0.7), charColor, true);
+  iso.add(Shape.Prism(new Point(0.5, 0, 0.7), 0.2, 1, 1), charColor);
+  iso.add(Shape.Prism(new Point(0.5, 0.4, 1.7), 0.2, .2, 0.2), charColor);
+  iso.add(Shape.Prism(new Point(0.5, 0.2, 1.9), 0.2, .6, 0.3), charColor);
   requestAnimationFrame(gameLoop);
   window.setInterval(clearEffects, 3000);
 }
@@ -109,30 +121,30 @@ function gameLoop(timestamp) {
   delta = timestamp - lastFrameTimeMs;
   lastFrameTimeMs = timestamp;
   update(delta);
-  if(changeInForeGround()){
+  if (changeInForeGround()) {
     drawForeground();
   }
-  if(changeInBackground()){
+  if (changeInBackground()) {
     drawBackground();
   }
-  fps =1000/delta;
+  fps = 1000 / delta;
   requestAnimationFrame(gameLoop);
 }
 function update(delta) {
-  if(jumping){    
+  if (jumping) {
     jumpCounter += jumpIncreaseZ;
-    if(charCurrentZ === charLastZ && charCurrentX === charLastX && charCurrentY === charLastY){
+    if (charCurrentZ === charLastZ && charCurrentX === charLastX && charCurrentY === charLastY) {
       jumping = false;
     }
-  }else if(crtlJumping){
+  } else if (crtlJumping) {
     //var distance = Math.sqrt(Math.pow(charCurrentX-charLastX) + Math.pow(charCurrentY-charLastY));
-    jumpCounter += jumpIncreaseZ ;//distance  + 0.5; //*distance
-    if(charCurrentZ === charLastZ && charCurrentX === charLastX && charCurrentY === charLastY){
+    jumpCounter += jumpIncreaseZ;//distance  + 0.5; //*distance
+    if (charCurrentZ === charLastZ && charCurrentX === charLastX && charCurrentY === charLastY) {
       crtlJumping = false;
     }
   }
 
- if (charLastX !== charCurrentX) {
+  if (charLastX !== charCurrentX) {
     if (charLastX < charCurrentX) {
       if ((charLastX + speed * delta) < charCurrentX) {
         charX += speed * delta;
@@ -140,7 +152,7 @@ function update(delta) {
       } else {
         charX = charCurrentX;
         charLastX = charCurrentX;
-        drawBackground(); 
+        drawBackground();
       }
     }
     if (charLastX > charCurrentX) {
@@ -200,20 +212,26 @@ function update(delta) {
     }
   }
 }
-function drawBackground(){
+function drawBackground() {
   background.canvas.clear();
   for (let [key, value] of Object.entries(backgroundObjects)) {
     value();
-  }  
+  }
 }
-function drawForeground() {  
+function drawForeground() {
   iso.canvas.clear();
   for (let [key, value] of Object.entries(foreGroundObjects)) {
     value();
-  }  
+  }
+}
+function drawEffects() {
+  for (let [key, value] of Object.entries(effectsObjects)) {
+    value();
+  }
 }
 function clearEffects() {
   effects.canvas.clear();
+  effectsObjects = {};
 }
 //-------------------------------GAME AREA---------------------------------------------/\
 
@@ -224,23 +242,30 @@ function handleWorldRightClick(event) {
   let pixelData = clickFieldCTX.getImageData(xx * 2, yy * 2, 1, 1).data;
   var hex = sampleBackground(pixelData);
   event.preventDefault();
-  effects.add(Path());
+  var color = new Color(0, 0, 0);
+  var coords = Object.entries(cells[hex]);
+  var xCoord = coords[0][1];
+  var yCoord = coords[1][1];
+  effectsObjects['fastblade'] = function () {
+    effects.add(new Path([
+      new Point(charX, charY, charZ - 0.5),
+      new Point(xCoord, yCoord, 0),
+      0
+    ]), color, false);
+  }
 
-  effectsCTX.beginPath();
-  //------------------1080,1440
-  effectsCTX.moveTo(1080, 700);
-  effectsCTX.lineTo(xx * 2, yy * 2);
-  effectsCTX.lineWidth = 10;
-  effectsCTX.stroke();
 
   return false; //keeps context menu from popping up
+}
+function isValidMove() {
+
 }
 
 function handleWorldClick(event) {
   let xx = event.clientX - clickFieldCanvasRect.left;
   let yy = event.clientY - clickFieldCanvasRect.top;
   lastClickX = xx * 2;
-  lastClickY = yy *2;
+  lastClickY = yy * 2;
   let pixelData = clickFieldCTX.getImageData(xx * 2, yy * 2, 1, 1).data;
   let hex = sampleBackground(pixelData);
   if (keysPressed['control'] && crtlJumping === false) {
@@ -250,56 +275,56 @@ function handleWorldClick(event) {
       var yCoord = coords[1][1];
       //charCurrentX = (coords[0][1]) * -1;
       //charCurrentY = (coords[1][1]) * -1;
-      if(xCoord !== 0 ){        
-        if(Math.sign(xCoord) === -1){
+      if (xCoord !== 0) {
+        if (Math.sign(xCoord) === -1) {
           charCurrentX += Math.abs(xCoord);
-        }else{
+        } else {
           charCurrentX -= Math.abs(xCoord);
         }
       }
-      if(yCoord !== 0 ){        
-        if(Math.sign(yCoord) === -1){
+      if (yCoord !== 0) {
+        if (Math.sign(yCoord) === -1) {
           charCurrentY += Math.abs(yCoord);
-        }else{
+        } else {
           charCurrentY -= Math.abs(yCoord);
         }
       }
       handleCrtlJump();
-      
-      
-      
+
+
+
       //var oldPoint = new Point(charLastX,charLastY,0);
       //var newPoint = new Point(charCurrentX,charCurrentY,0);
       //var distance  = new Point().distance(oldPoint,newPoint);
       //console.log(distance);
-        //find distance between two points and make the Z increase a multiple of the distance
-        //  instead  of from last x to current x, use last clickX to currentcllickX;
-        //
-        //
-        //
-        ///this right HERE
-        
+      //find distance between two points and make the Z increase a multiple of the distance
+      //  instead  of from last x to current x, use last clickX to currentcllickX;
+      //
+      //
+      //
+      ///this right HERE
+
     }
-  } else if(!jumping && !crtlJumping) {
+  } else if (!jumping && !crtlJumping) {
     if (hex.toString() in cells) {
       var coords = Object.entries(cells[hex]);
       var xCoord = coords[0][1];
       var yCoord = coords[1][1];
-      if(xCoord !== 0 ){        
-        if(Math.sign(xCoord) === -1){
+      if (xCoord !== 0) {
+        if (Math.sign(xCoord) === -1) {
           charCurrentX += Math.abs(xCoord);
-        }else{
+        } else {
           charCurrentX -= Math.abs(xCoord);
         }
       }
-      if(yCoord !== 0 ){        
-        if(Math.sign(yCoord) === -1){
+      if (yCoord !== 0) {
+        if (Math.sign(yCoord) === -1) {
           charCurrentY += Math.abs(yCoord);
-        }else{
+        } else {
           charCurrentY -= Math.abs(yCoord);
         }
       }
-     
+
 
     }
   }
@@ -327,12 +352,12 @@ function handleKeyUp(event) {
 function handleOtherKeys(key) {
   console.log(`you didnt press an "action" key`);
 }
-function handleCrtlJump(){
+function handleCrtlJump() {
   crtlJumping = true;
-  charCurrentZ -=3;
+  charCurrentZ -= 3;
   window.setTimeout(unCrtlJump, 500);
 }
-function unCrtlJump(){
+function unCrtlJump() {
   charCurrentZ += 3;
   jumping = false;
 }
@@ -349,14 +374,14 @@ function unJump() {
 //--Event Handlers ---------------------------------------------------------/\
 
 //--Helper Functions ---------------------------------------------------------\/
-function changeInForeGround(){
+function changeInForeGround() {
 
   return false;
 }
-function changeInBackground(){
+function changeInBackground() {
   var oldPosition = new Point(charLastX, charLastY, charLastZ);
-  var currentPosition = new Point(charCurrentX, charCurrentY, charCurrentZ);   
-  if(JSON.stringify(oldPosition) !== JSON.stringify(currentPosition)){
+  var currentPosition = new Point(charCurrentX, charCurrentY, charCurrentZ);
+  if (JSON.stringify(oldPosition) !== JSON.stringify(currentPosition)) {
     console.log('render a frame');
     return true;
   }
@@ -404,56 +429,56 @@ function HSVtoRGB(h, s, v) {
     b: Math.round(b * 255)
   };
 }
-function makeClickCells(xSize, ySize, zHeight, isoCanvas) { 
-  for (y = -10; y < ySize + 1; y++) {
-    for (x = -10; x < xSize + 1; x++) {
+function makeClickCells(xSize, ySize, zHeight, isoCanvas) {
+  for (y = -20; y < ySize + 1; y++) {
+    for (x = -20; x < xSize + 1; x++) {
       let color = randomColor();
-      isoCanvas.add(Shape.Prism(new Point(x , y, zHeight) , 1, 1, 0), color, false);
+      isoCanvas.add(Shape.Prism(new Point(x, y, zHeight), 1, 1, 0), color, false);
       //console.log(color.toHex());
       cells[color.toHex()] = { x: x, y: y };
     }
   }
   //console.log(JSON.stringify(cells));
 }
-function makeCell(xSize, ySize, zHeight,color, isoCanvas) {
-  let counter = 0;
-  isoCanvas.add(Shape.Prism(new Point(charX, charY, charZ), xSize, ySize, zHeight), color, false);
- /* for (y = 0; y < ySize + 1; y++) {
-    for (x = 0; x < xSize + 1; x++) {
-      
-      isoCanvas.add(Shape.Prism(new Point(x + charX, y + charY, zHeight + charZ), 1, 1, 0), color, false);
-      //console.log(color.toHex());
-      cells[color.toHex()] = { x: x, y: y };
-      counter++;
-    }
-  }//console.log(JSON.stringify(cells));*/
+function makeCell(xSize, ySize, zHeight, color, isoCanvas, shade, offset = 0) {
+
+  isoCanvas.add(Shape.Prism(new Point(charX + offset, charY + offset, charZ + offset), xSize, ySize, zHeight), color, shade);
+  /* for (y = 0; y < ySize + 1; y++) {
+     for (x = 0; x < xSize + 1; x++) {
+       
+       isoCanvas.add(Shape.Prism(new Point(x + charX, y + charY, zHeight + charZ), 1, 1, 0), color, false);
+       //console.log(color.toHex());
+       cells[color.toHex()] = { x: x, y: y };
+       counter++;
+     }
+   }//console.log(JSON.stringify(cells));*/
 }
-function makeGrid(xSize, ySize, zHeight, gridColor, isoCanvas) {
-  for (x = 0; x < xSize + 2; x++) {
+function makeGrid(xSize, ySize, zHeight, gridColor, isoCanvas, offset = 0) {
+  for (x = 0; x < xSize + 1; x++) {
     isoCanvas.add(new Path([
-      new Point(x + charX, 0 +charY, zHeight + charZ),
-      new Point(x + charX, xSize + 1 + charY, zHeight + charZ),
-      new Point(x + charX, 0 + charY, zHeight + charZ)
+      new Point(x + charX + offset, 0 + charY + offset, zHeight + charZ + 1 + offset),
+      new Point(x + charX + offset, xSize + charY + offset, zHeight + charZ + 1 + offset),
+      new Point(x + charX + offset, 0 + charY + offset, zHeight + charZ + 1 + offset)
     ]), gridColor, false);
   }
-  for (y = 0; y < ySize +2; y++) {
+  for (y = 0; y < ySize + 1; y++) {
     isoCanvas.add(new Path([
-      new Point(0 + charX, y + charY, zHeight + charZ),
-      new Point(ySize + 1 + charX, y + charY, zHeight + charZ),
-      new Point(0 + charX, y + charY, zHeight + charZ)
+      new Point(0 + charX + offset, y + charY + offset, zHeight + charZ + 1 + offset),
+      new Point(ySize + charX + offset, y + charY + offset, zHeight + charZ + 1 + offset),
+      new Point(0 + charX + offset, y + charY + offset, zHeight + charZ + 1 + offset)
     ]), gridColor, false);
   }
 }
-function discoBomb(xSize, ySize, zHeight,isoCanvas){
+function discoBomb(xSize, ySize, zHeight, isoCanvas) {
   for (y = -8; y < ySize + 1; y++) {
     for (x = -8; x < xSize + 1; x++) {
-      
+
       isoCanvas.add(Shape.Prism(new Point(x, y, zHeight), 1, 1, 0), randomColor, false);
-      
+
     }
   }
 }
-function castRay(x,y){
+function castRay(x, y) {
   effects.add(new Path([
     new Point(x, 0, zHeight),
     new Point(x, xSize, zHeight),
@@ -510,12 +535,12 @@ function handleMovement(key) {
       charCurrentY--;
       break;
     case (keysPressed['s'] && singleKey):
-      
+
       charCurrentX++;
       break;
     case (keysPressed['d'] && singleKey):
       charCurrentY++;
-      
+
       break;
     default:
       break;
