@@ -3,7 +3,8 @@
 // the fixed-step simulation plus rendering.
 //
 // Try other match types with ?mode=2v2 or ?mode=1v4, and play as another
-// player with ?player=p2.
+// player with ?player=p2. Every other player is an AI bot; set their skill
+// with ?ai=easy|normal|hard, or turn them off with ?ai=off.
 
 const MAX_FRAME_TIME = 0.25; // seconds of simulation to catch up after a stall
 
@@ -11,6 +12,7 @@ let game;
 let renderer;
 let input;
 let localPlayerId;
+let bots = [];
 let lastFrameMs = 0;
 let accumulator = 0;
 let lastMoveKey = '';
@@ -27,8 +29,16 @@ function startGame() {
   renderer = new Renderer(canvas, game, localPlayerId);
   input = new Input(canvas);
 
+  const ai = params.get('ai') || 'normal';
+  if (ai !== 'off') {
+    bots = [...game.players.keys()]
+      .filter((id) => id !== localPlayerId)
+      .map((id) => new Bot(game, id, ai));
+  }
+
   document.getElementById('match').textContent =
-    `${MATCH_MODES[mode] ? mode : '1v1'} · you are ${localPlayerId}`;
+    `${MATCH_MODES[mode] ? mode : '1v1'} · you are ${localPlayerId}` +
+    (bots.length ? ` · AI: ${BOT_DIFFICULTY[ai] ? ai : 'normal'}` : '');
 
   requestAnimationFrame((t) => {
     lastFrameMs = t;
@@ -45,6 +55,7 @@ function gameLoop(nowMs) {
   // Fixed-step simulation: the same steps happen no matter the frame rate.
   accumulator += frameDt;
   while (accumulator >= SIM_DT) {
+    for (const bot of bots) bot.think();
     if (game.step()) renderer.dirty = true;
     accumulator -= SIM_DT;
   }
@@ -100,6 +111,7 @@ function updateHud(dt) {
     `x ${me.x.toFixed(1)}  y ${me.y.toFixed(1)}  z ${me.z.toFixed(1)}`;
   document.getElementById('players').innerHTML = [...game.players.values()]
     .map((p) => `<li>${p.id === localPlayerId ? '<b>' + p.name + '</b>' : p.name}`
+      + (bots.some((b) => b.playerId === p.id) ? ' [AI]' : '')
       + ` (${renderer.teamName(p.team)}): ${p.knockedOut ? 'KO' : p.health}</li>`)
     .join('');
   document.getElementById('score').textContent = `Round ${game.round} · ` +
