@@ -16,6 +16,7 @@ class Renderer {
     this.anims = new Map();    // player id -> animation state (view only)
     this.offsets = new Map();  // player id -> {x, y, z} drawn away from the real spot, fading out
     this.damageNumbers = [];   // floating numbers over people who were hit
+    this.pendingHitEffects = []; // [{at, event}] hits to show once the blade arrives
     this.dirty = true;
 
     this.colors = {
@@ -26,7 +27,6 @@ class Renderer {
       block: new Color(40, 90, 150),
       base: new Color(120, 120, 120),
       shadow: new Color(0, 0, 0, 0.25),
-      slash: '#000000',
     };
     this.partColors = {
       steel: new Color(165, 172, 184),
@@ -55,14 +55,21 @@ class Renderer {
 
   // Turn simulation events into visual effects.
   addEvents(events, now) {
+    const slashes = new Map(); // attacker id -> their slash effect from this batch
     for (const e of events) {
       if (e.type === 'slash') {
-        this.effects.push({ from: e.from, to: e.to, start: now, until: now + 300 });
+        const effect = new SlashEffect(e.from, e.to, now);
+        this.effects.push(effect);
+        slashes.set(e.playerId, effect);
         this.animFor(e.playerId).attackStart = now;
         this.dirty = true;
       } else if (e.type === 'hit') {
-        this.hitFlash.set(e.targetId, now + 150);
-        this.addDamageNumber(e, now);
+        // Show the hit when the flying blade gets to the target (a fraction
+        // of a second), not the instant the slash was thrown.
+        const effect = slashes.get(e.by);
+        const target = this.game.players.get(e.targetId);
+        const at = effect && target ? effect.arrivalTime(target) : now;
+        this.pendingHitEffects.push({ at, event: e });
         this.dirty = true;
       } else if (e.type === 'roundStart') {
         // Everyone was teleported to spawn: jump the camera instead of panning.
@@ -70,6 +77,7 @@ class Renderer {
         if (me) this.camera = { x: me.x, y: me.y };
         this.effects = [];
         this.damageNumbers = [];
+        this.pendingHitEffects = [];
         this.anims.clear(); // teleporting shouldn't count as walking
         this.roundStartBanner = { text: `Round ${e.round}`, until: now + 1200 };
         this.dirty = true;
@@ -90,6 +98,12 @@ class Renderer {
         this.dirty = true;
       }
     }
+    this.pendingHitEffects = this.pendingHitEffects.filter(({ at, event }) => {
+      if (at > now) return true;
+      this.hitFlash.set(event.targetId, now + 150);
+      this.addDamageNumber(event, now);
+      return false;
+    });
     const before = this.effects.length + this.damageNumbers.length;
     this.effects = this.effects.filter((e) => e.until > now);
     this.damageNumbers = this.damageNumbers.filter((n) => n.until > now);
@@ -437,19 +451,7 @@ class Renderer {
   drawEffects(now) {
     const ctx = this.iso.canvas.ctx;
     const cam = this.camera;
-    for (const e of this.effects) {
-      const a = this.iso._translatePoint(new Point(e.from.x - cam.x, e.from.y - cam.y, e.from.z));
-      const b = this.iso._translatePoint(new Point(e.to.x - cam.x, e.to.y - cam.y, e.to.z));
-      ctx.save();
-      ctx.globalAlpha = 1 - (now - e.start) / (e.until - e.start);
-      ctx.strokeStyle = this.colors.slash;
-      ctx.lineWidth = 6;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      ctx.stroke();
-      ctx.restore();
-    }
+    const project = (x, y, z) => this.iso._translatePoint(new Point(x - cam.x, y - cam.y, z));
+    for (const effect of this.effects) effect.draw(ctx, project, now);
   }
 }
