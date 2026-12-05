@@ -1,145 +1,146 @@
+const GRAVITY = 25;     // tiles / s^2
+const JUMP_SPEED = 7;   // tiles / s, apex is about 1 tile
+const STEP_HEIGHT = 0.5; // highest ledge you can walk up without jumping
+
+// Anything that moves around the map with simple physics and collision.
 class MovingComponent {
-    constructor(width, height, depth, x, y, z, color, type, canvasId, shapes) {
-        this.type = type;
-        if (type == "image") {
-            this.image = new Image();
-            this.image.src = color;
-        }
-        this.shapes = shapes;
-        this.width = width;
-        this.height = height;
-        this.color = color;
-        this.speed = 0;
-        this.angle = 0;
-        this.lastX = 0;
-        this.lastY = 0;
-        this.lastZ = 0;
-        this.spriteX = x;
-        this.spriteY = x;
-        this.spriteZ = z;
-        this.x = x;
-        this.y = y;
-        this.z = z;
+  constructor({ x, y, z = 0, speed = 4, radius = 0.3 }) {
+    this.x = x;
+    this.y = y;
+    this.z = z;
+    this.vz = 0;
+    this.speed = speed;   // tiles / s
+    this.radius = radius; // half-width of the collision footprint
+    this.onGround = true;
+    this.target = null;   // click-to-move destination {x, y}
+    this.airVelocity = null; // horizontal velocity during a leap
+    this.facing = { x: 1, y: 0 };
+  }
+
+  moveTo(x, y) {
+    this.target = { x, y };
+  }
+
+  jump() {
+    if (!this.onGround) return;
+    this.vz = JUMP_SPEED;
+    this.onGround = false;
+  }
+
+  // Jump toward a point, landing on it if it's within range.
+  leapTo(x, y) {
+    if (!this.onGround) return;
+    const dx = x - this.x, dy = y - this.y;
+    const dist = Math.hypot(dx, dy);
+    this.jump();
+    this.target = null;
+    if (dist < 0.01) return;
+    const airTime = (2 * JUMP_SPEED) / GRAVITY;
+    const speed = Math.min(dist / airTime, this.speed * 2);
+    this.airVelocity = { x: (dx / dist) * speed, y: (dy / dist) * speed };
+  }
+
+  // Returns true if anything visible changed.
+  update(dt, map, inputDir) {
+    const before = `${this.x},${this.y},${this.z}`;
+
+    let vx = 0, vy = 0;
+    if (this.airVelocity) {
+      vx = this.airVelocity.x;
+      vy = this.airVelocity.y;
+    } else if (inputDir) {
+      this.target = null;
+      vx = inputDir.x * this.speed;
+      vy = inputDir.y * this.speed;
+    } else if (this.target) {
+      const dx = this.target.x - this.x, dy = this.target.y - this.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 0.02) {
+        this.target = null;
+      } else {
+        const s = Math.min(this.speed, dist / dt);
+        vx = (dx / dist) * s;
+        vy = (dy / dist) * s;
+      }
+    }
+    if (vx || vy) {
+      const len = Math.hypot(vx, vy);
+      this.facing = { x: vx / len, y: vy / len };
     }
 
-    moved() {
-        if (this.lastX !== this.x) {
-            return true;
-        }
-        if (this.lastY !== this.y) {
-            return true;
-        }
-        if (this.lastZ !== this.z) {
-            return true;
-        }
-        return false;
+    // Move one axis at a time so you slide along walls instead of sticking.
+    const blockedX = vx && !this.tryMove(this.x + vx * dt, this.y, map);
+    const blockedY = vy && !this.tryMove(this.x, this.y + vy * dt, map);
+    const movedAny = (vx && !blockedX) || (vy && !blockedY);
+    if (this.target && (vx || vy) && !movedAny) {
+      this.target = null; // fully blocked: give up on the click destination
+    }
+    if (this.airVelocity) {
+      if (blockedX) this.airVelocity.x = 0;
+      if (blockedY) this.airVelocity.y = 0;
     }
 
-    update(delta) {
-        if (this.moved()) {
-            var vector = this.speed * delta;
-            //x-----------
-            if ((this.lastX + vector) < this.x) {
-                if (isValidMove(this.spriteX + vector)) {
-                    this.spriteX += vector;
-                    this.lastX = this.spriteX;
-                }
-            } else {
-                this.spriteX = this.x;
-                this.lastX = this.x;
-
-            }
-            if ((this.lastX - vector) > this.x) {
-                if (isValidMove(this.spriteX - vector)) {
-                    this.spriteX -= vector;
-                    this.lastX = this.spriteX;
-                }
-            } else {
-                this.spriteX = this.x;
-                this.lastX = this.x;
-            }
-            //y-----------
-            if ((this.lastY + vector) < this.y) {
-
-                if (isValidMove(this.spriteY + vector)) {
-                    this.spriteY += vector;
-                    this.lastY = this.spriteY;
-                }
-            } else {
-                this.spriteY = this.y;
-                this.lastY = this.y;
-            }
-            if ((this.lastY - vector) > this.y) {
-                if (isValidMove(this.spriteY - vector)) {
-                    this.spriteY -= vector;
-                    this.lastY = this.spriteY;
-                }
-
-            } else {
-                this.spriteY = this.y;
-                this.lastY = this.y;
-            }
-            //z-----------
-            if ((this.lastZ + vector) < this.z) {
-                this.spriteZ += vector;
-                this.lastZ = charZ;
-            } else {
-                charZ = this.z;
-                this.lastZ = this.z;
-            }
-            if ((this.lastZ - vector) > this.z) {
-                charZ -= vector;
-                this.lastZ = charZ;
-            } else {
-                charZ = this.z;
-                this.lastZ = this.z;
-            }
-        }
-    }//end update
-
-    isValidMove() {
-        return true;
+    // Vertical: gravity, landing, and snapping up small steps.
+    const ground = map.groundUnder(this.x, this.y, this.radius);
+    if (!this.onGround || this.z > ground) {
+      this.onGround = false;
+      this.vz -= GRAVITY * dt;
+      this.z += this.vz * dt;
+      if (this.z <= ground) {
+        this.z = ground;
+        this.vz = 0;
+        this.onGround = true;
+        this.airVelocity = null;
+      }
+    } else if (this.z < ground) {
+      this.z = ground;
     }
 
-    clear() {
-        return;
-    }
+    return before !== `${this.x},${this.y},${this.z}`;
+  }
+
+  tryMove(nx, ny, map) {
+    if (map.groundUnder(nx, ny, this.radius) > this.z + STEP_HEIGHT) return false;
+    this.x = nx;
+    this.y = ny;
+    return true;
+  }
 }
-//---------------------------------------------------------------------------------------/\
-//-----------------------------------------------------------------------------------------
-//---------Charcter class----------------------------------------------------------------\/
+
+// The player character: a little block figure drawn from prisms.
 class CharacterComponent extends MovingComponent {
-    constructor(width, height, depth, x, y, z, color, type, canvasId, shapes) {
-        super(width, height, depth, x, y, z, color, type, canvasId, shapes);
-        this.type = type;
-        if (type == "image") {
-            this.image = new Image();
-            this.image.src = color;
-        }
-        this.shapes = shapes;
-        this.width = width;
-        this.height = height;
-        this.color = color;
-        this.speed = 0;
-        this.angle = 0;
-        this.lastX = 0;
-        this.lastY = 0;
-        this.lastZ = 0;
-        this.spriteX = x;
-        this.spriteY = x;
-        this.spriteZ = z;
-        this.x = x;
-        this.y = y;
-        this.z = z;
-        this.health = 100;
+  constructor(options) {
+    super(options);
+    this.color = options.color || new Color(20, 20, 20);
+    this.health = 100;
+  }
+
+  // `toView` maps world coordinates into camera space.
+  draw(iso, toView, groundZ) {
+    // Shadow on the ground beneath the character.
+    const r = this.radius;
+    iso.add(new Path([
+      toView(this.x - r, this.y - r, groundZ + 0.01),
+      toView(this.x + r, this.y - r, groundZ + 0.01),
+      toView(this.x + r, this.y + r, groundZ + 0.01),
+      toView(this.x - r, this.y + r, groundZ + 0.01),
+    ]), new Color(0, 0, 0, 0.25), false);
+
+    // Body parts as [x, y, z, width, depth, height] in a 1x1 cell, facing +x.
+    const parts = [
+      [0.5, 0.8, 0, 0.2, 0.2, 0.7],   // back leg
+      [0.5, 0, 0, 0.2, 0.2, 0.7],     // front leg
+      [0.5, 0, 0.7, 0.2, 1, 1],       // torso
+      [0.5, 0.4, 1.7, 0.2, 0.2, 0.2], // neck
+      [0.5, 0.2, 1.9, 0.2, 0.6, 0.3], // head
+    ];
+    const s = 0.6;
+    const alongY = Math.abs(this.facing.y) > Math.abs(this.facing.x);
+    for (const [px, py, pz, w, d, h] of parts) {
+      let ox = (px - 0.6) * s, oy = (py - 0.5) * s, sw = w * s, sd = d * s;
+      if (alongY) [ox, oy, sw, sd] = [oy, ox, sd, sw];
+      const origin = toView(this.x + ox, this.y + oy, this.z + pz * s);
+      iso.add(Shape.Prism(origin, sw, sd, h * s), this.color, true);
     }
-    update(delta) {
-        return;
-    }
-    move() {
-        return;
-    }
-    clear() {
-        return;
-    }
+  }
 }

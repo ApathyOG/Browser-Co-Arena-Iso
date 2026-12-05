@@ -3,43 +3,42 @@
 
 <head>
     <meta charset="UTF-8">
-    <title>Isometric Canvas</title>
+    <title>Isometric Arena</title>
     <link rel="stylesheet" href="style.css">
 </head>
 
 <body onload="startGame()">
     <header>
         <h1>Its got isometrics, the fuck else you want?</h1>
-        <div id="navBar"></div>
     </header>
-    <!--<div id="wrapper">
-        <div id="sidebarLeft">
-            <h2></h2>
+
+    <div id="wrapper">
+        <div id="sidebarLeft" class="panel">
+            <h2>Controls</h2>
+            <ul>
+                <li><b>WASD</b> move</li>
+                <li><b>Space</b> jump</li>
+                <li><b>Click</b> walk to tile</li>
+                <li><b>Ctrl+click</b> leap to tile</li>
+                <li><b>Right-click</b> slash</li>
+            </ul>
         </div>
         <div id="worldWrapper">
-            <
-                canvas id="world" width="2160" height="1440"></canvas>
-            <canvas id="effects" width="2160" height="1440"></canvas>
-            <canvas id='background' width="2160" height="1440"></canvas>
-            <canvas id='clickField' width="2160" height="1440"></canvas>
-            
+            <canvas id="game" width="2160" height="1440"></canvas>
         </div>
-        <div id="sidebarRight">
-            <div id="fpsCounter">
-                <h2 id="fps"></h2>
-            </div>
-
+        <div id="sidebarRight" class="panel">
+            <h2 id="fps"></h2>
+            <p id="position"></p>
         </div>
-    </div>-->
-    <!--<script src="http://localhost:2992/webpack-dev-server.js"></script>-->
+    </div>
 
-    <!-- Isomer build -->
     <script src="./isomer/dist/isomer.js"></script>
-
-    <!-- Test script -->
+    <script src="Util.js"></script>
+    <script src="Input.js"></script>
+    <script src="Map.js"></script>
     <script src="Components.js"></script>
     <script src="World.js"></script>
     <script src="game2.js"></script>
-
+</body>
 
 </html>

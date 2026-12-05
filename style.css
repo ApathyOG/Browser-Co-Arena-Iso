@@ -37,6 +37,23 @@
   width: 1080px;
   height: 720px;
 }
+#game {
+  display: block;
+  width: 1080px;
+  height: 720px;
+  background-color: rgb(60, 0, 0);
+  cursor: crosshair;
+}
+.panel {
+  color: rgb(230, 220, 210);
+  font-family: sans-serif;
+  padding: 0 12px;
+}
+.panel ul {
+  list-style: none;
+  padding: 0;
+  line-height: 1.8;
+}
 #worldWrapper {
   border: rgb(0, 0, 0);
   border-style: solid;

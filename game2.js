@@ -1,60 +1,64 @@
-//-------------------------------------------------------Writen by Ryan A. Garst -----ryanagarst@gmail.com
-//Vars to Expose----------------------------------------
-var Point = Isomer.Point;
-var Path = Isomer.Path;
-var Shape = Isomer.Shape;
-var Color = Isomer.Color;
-var Vector = Isomer.Vector;
-//Init Consts-------------------------------------------
-const WORLDWIDTH = 1080;
-const WORLDHEIGHT = 720;
-const PLAYERWIDTH = 1;
-const PLAYERHEIGHT = 2;
-const PLAYERDEPTH = 1;
-const DEFAULTCOLOR = new Color(20, 20, 20);
-const DEFAULTX = 0;
-const DEFAULTY = 0;
-const DEFAULTZ = 0;
-const DEFAULTSPEED = 0.01;
-const BOUNDWIDTH = PLAYERWIDTH / 2;
-const BOUNDHEIGHT = PLAYERHEIGHT / 2;
-const VALIDWIDTH = WORLDWIDTH - BOUNDWIDTH;
-const VALIDHEIGHT = WORLDHEIGHT - BOUNDHEIGHT;
-//init Lets---------------------------------------------
-var world;
-var player;
-let keysPressed = {};
-let timestamp = 0;
-var lastFrameTimeMs = 0; //time since last frame run by browser/
+//-------------------------------------------------------Writen by Ryan A. Garst
+// Entry point: builds the world, wires input, runs the game loop.
 
-//---Start the game!
-function startGame(){ 
-  //create character
-    player = new CharacterComponent(
-      PLAYERWIDTH,PLAYERHEIGHT, 
-      PLAYERDEPTH, DEFAULTX, 
-      DEFAULTY, 
-      DEFAULTZ,
-      DEFAULTCOLOR,
-      "trojan", 
-      FOREGROUND, 
-      characterShapes);
-  //create world
-    world = new World(1080,720,0,0,0, 0,player)
-  //start the game loop
+const MAX_FRAME_TIME = 0.05; // seconds; avoids huge jumps after a tab switch
+
+let world;
+let player;
+let input;
+let lastFrameMs = 0;
+let fpsAccumulator = { frames: 0, time: 0 };
+
+function startGame() {
+  const canvas = document.getElementById('game');
+  const map = TileMap.arena(20);
+
+  player = new CharacterComponent({ x: 3.5, y: 3.5, color: new Color(20, 20, 20) });
+  world = new World(canvas, map, player);
+  input = new Input(canvas);
+
+  requestAnimationFrame((t) => {
+    lastFrameMs = t;
     requestAnimationFrame(gameLoop);
+  });
 }
-function gameLoop(timestamp) {
-    /* FPS LiMITER for testing
-    if (timestamp < lastFrameTimeMs + (1000 / FPS)) {
-      requestAnimationFrame(gameLoop);
-      return;
-    }*/
-    //
-    delta = timestamp - lastFrameTimeMs; // change in time
-    lastFrameTimeMs = timestamp;         //update lastFrameTimeMs
-    world.update(delta);
-    fps = 1000 / delta; // determing fps by dividing 1 second by the time since last frame
-    requestAnimationFrame(gameLoop);
-  }
 
+function gameLoop(nowMs) {
+  const dt = Math.min((nowMs - lastFrameMs) / 1000, MAX_FRAME_TIME);
+  lastFrameMs = nowMs;
+
+  handleInput();
+  if (player.update(dt, world.map, input.moveDirection())) world.dirty = true;
+  world.update(dt, nowMs);
+  world.render(nowMs);
+  updateHud(dt);
+
+  requestAnimationFrame(gameLoop);
+}
+
+function handleInput() {
+  if (input.consumeJump()) player.jump();
+
+  for (const click of input.consumeClicks()) {
+    const spot = world.screenToWorld(click.clientX, click.clientY);
+    if (!spot) continue;
+    if (click.button === 'right') {
+      world.addSlash(spot.x, spot.y, spot.z, performance.now());
+    } else if (click.ctrl) {
+      player.leapTo(spot.x, spot.y);
+    } else {
+      player.moveTo(spot.x, spot.y);
+    }
+  }
+}
+
+function updateHud(dt) {
+  fpsAccumulator.frames++;
+  fpsAccumulator.time += dt;
+  if (fpsAccumulator.time < 0.25) return;
+  const fps = Math.round(fpsAccumulator.frames / fpsAccumulator.time);
+  fpsAccumulator = { frames: 0, time: 0 };
+  document.getElementById('fps').textContent = `${fps} fps`;
+  document.getElementById('position').textContent =
+    `x ${player.x.toFixed(1)}  y ${player.y.toFixed(1)}  z ${player.z.toFixed(1)}`;
+}
