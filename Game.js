@@ -232,22 +232,34 @@ class Game {
     }
     this.pending = [];
 
+    // 1. Everyone moves first, so attacks below all see the same positions.
     for (const player of this.players.values()) {
       if (player.update(SIM_DT, this.map)) changed = true;
-      if (!this.authoritative) continue;
-      if (player.pendingHits.length && player.onGround) {
-        for (const hit of player.pendingHits) this.applyHit(player, hit);
-        player.pendingHits = [];
-        changed = true;
+    }
+
+    if (this.authoritative) {
+      // 2. All attacks fire, against that same state. Hits are only
+      //    collected here, so nobody is knocked out mid-way through: two
+      //    players who hit each other in the same step both land their hits
+      //    (no matter which one is first in the list).
+      const hits = []; // [{ target, hit }]
+      for (const player of this.players.values()) {
+        if (player.pendingHits.length && player.onGround) {
+          for (const hit of player.pendingHits) hits.push({ target: player, hit });
+          player.pendingHits = [];
+          changed = true;
+        }
+        if (player.pendingSlash && player.onGround) {
+          this.emitSlash(player, hits);
+          changed = true;
+        }
+        if (player.pendingSmash && player.onGround) {
+          this.emitSmash(player, hits);
+          changed = true;
+        }
       }
-      if (player.pendingSlash && player.onGround) {
-        this.emitSlash(player);
-        changed = true;
-      }
-      if (player.pendingSmash && player.onGround) {
-        this.emitSmash(player);
-        changed = true;
-      }
+      // 3. Then the damage (and knockouts) happen together.
+      for (const { target, hit } of hits) this.applyHit(target, hit);
     }
 
     if (this.authoritative) {
@@ -328,8 +340,8 @@ class Game {
     return false;
   }
 
-  // Fire a player's queued slash: enemies on the line are hit.
-  emitSlash(player) {
+  // Fire a player's queued slash: enemies on the line are hit (added to `hits`).
+  emitSlash(player, hits) {
     const aim = player.pendingSlash;
     player.pendingSlash = null;
     if (!this.spendCharge(player, 'slash')) return;
@@ -337,25 +349,26 @@ class Game {
     this.events.push({ type: 'slash', tick: this.tick, playerId: player.id, from, to });
     this.hitEnemies(player, from.z,
       (spot, target) => distanceToSegment(spot, from, to) <= target.radius + SLASH_HALF_WIDTH,
-      SLASH_DAMAGE_MIN, SLASH_DAMAGE_MAX);
+      SLASH_DAMAGE_MIN, SLASH_DAMAGE_MAX, hits);
   }
 
   // Fire a player's queued ground smash, centred on where they stand.
-  emitSmash(player) {
+  emitSmash(player, hits) {
     player.pendingSmash = false;
     if (!this.spendCharge(player, 'smash')) return;
     const at = { x: player.x, y: player.y, z: player.z };
     this.events.push({ type: 'smash', tick: this.tick, playerId: player.id, at, radius: SMASH_RADIUS });
     this.hitEnemies(player, at.z,
       (spot, target) => Math.hypot(spot.x - at.x, spot.y - at.y) <= SMASH_RADIUS + target.radius,
-      SMASH_DAMAGE_MIN, SMASH_DAMAGE_MAX);
+      SMASH_DAMAGE_MIN, SMASH_DAMAGE_MAX, hits);
   }
 
   // Hit every enemy for which inArea(spot, target) is true, each for a random
-  // amount from min to max. Enemies standing there are hit now. Enemies in
-  // the air are hit when they touch down, if the spot they're going to land
-  // on is in the area. Only enemies on about the same level (z) count.
-  hitEnemies(attacker, z, inArea, min, max) {
+  // amount from min to max. Enemies standing there are hit this step (added
+  // to `hits`, applied by step()). Enemies in the air are hit when they touch
+  // down, if the spot they're going to land on is in the area. Only enemies
+  // on about the same level (z) count.
+  hitEnemies(attacker, z, inArea, min, max, hits) {
     for (const target of this.players.values()) {
       if (target.team === attacker.team || target.knockedOut) continue;
       const spot = target.onGround ? target : this.predictLanding(target);
@@ -365,7 +378,7 @@ class Game {
 
       const damage = min + Math.floor(this.random() * (max - min + 1));
       const hit = { by: attacker.id, damage };
-      if (target.onGround) this.applyHit(target, hit);
+      if (target.onGround) hits.push({ target, hit });
       else target.pendingHits.push(hit);
     }
   }

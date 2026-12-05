@@ -5,7 +5,13 @@ const crypto = require('crypto');
 const { EventEmitter } = require('events');
 
 const MAGIC = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
-const MAX_MESSAGE = 64 * 1024; // the game only sends small JSON messages
+const MAX_MESSAGE = 64 * 1024; // the game only sends small JSON messages (whole message, all pieces)
+// Heartbeat: ping every PING_EVERY_MS; a connection we hear nothing from
+// (not even the automatic pong) for DEAD_AFTER_MS is treated as gone. This
+// catches players whose wifi dropped or laptop slept, which never send a close.
+const PING_EVERY_MS = 10000;
+const DEAD_AFTER_MS = 25000;
+const MAX_UNSENT = 1024 * 1024; // bytes waiting to go out to one client before we give up on it
 
 function acceptWebSocket(req, socket) {
   const key = req.headers['sec-websocket-key'];
@@ -29,16 +35,28 @@ class WebSocketConnection extends EventEmitter {
     this.socket = socket;
     this.buffer = Buffer.alloc(0);
     this.fragments = [];
+    this.fragmentBytes = 0;
     this.closed = false;
+    this.lastHeard = Date.now();
     socket.setNoDelay(true);
     socket.on('data', (chunk) => this.onData(chunk));
     socket.on('close', () => this.finish());
     socket.on('error', () => this.finish());
+    this.heartbeat = setInterval(() => {
+      if (Date.now() - this.lastHeard > DEAD_AFTER_MS) {
+        this.socket.destroy(); // gone silent: don't wait for a polite close
+        this.finish();
+      } else {
+        this.sendFrame(0x9, Buffer.alloc(0)); // ping; browsers answer with a pong
+      }
+    }, PING_EVERY_MS);
   }
 
   onData(chunk) {
+    if (this.closed) return;
+    this.lastHeard = Date.now();
     this.buffer = Buffer.concat([this.buffer, chunk]);
-    while (this.buffer.length >= 2) {
+    while (!this.closed && this.buffer.length >= 2) { // stop at once if a message handler closed us
       const b0 = this.buffer[0], b1 = this.buffer[1];
       const fin = (b0 & 0x80) !== 0;
       const opcode = b0 & 0x0f;
@@ -66,10 +84,14 @@ class WebSocketConnection extends EventEmitter {
       if (opcode === 0x9) { this.sendFrame(0xa, payload); continue; } // ping -> pong
       if (opcode === 0xa) continue;                              // pong
       if (opcode === 0x1 || opcode === 0x0) {                    // text / continuation
+        // A message can come in pieces; the pieces together must stay under the limit.
+        this.fragmentBytes += payload.length;
+        if (this.fragmentBytes > MAX_MESSAGE) return this.close(1009);
         this.fragments.push(payload);
         if (fin) {
           const text = Buffer.concat(this.fragments).toString('utf8');
           this.fragments = [];
+          this.fragmentBytes = 0;
           this.emit('message', text);
         }
         continue;
@@ -98,6 +120,13 @@ class WebSocketConnection extends EventEmitter {
       header[1] = 127;
       header.writeBigUInt64BE(BigInt(payload.length), 2);
     }
+    if (this.socket.destroyed) return;
+    // A client that stops reading would make us queue up its snapshots forever.
+    if (this.socket.writableLength > MAX_UNSENT) {
+      this.socket.destroy();
+      this.finish();
+      return;
+    }
     this.socket.write(Buffer.concat([header, payload]));
   }
 
@@ -113,6 +142,8 @@ class WebSocketConnection extends EventEmitter {
   finish() {
     if (this.closed) return;
     this.closed = true;
+    clearInterval(this.heartbeat);
+    this.fragments = [];
     this.emit('close');
   }
 }

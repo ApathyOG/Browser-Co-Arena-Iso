@@ -14,6 +14,13 @@
 //         machines on your network join.
 //   LAG_MS  for testing: pretend every message takes this long to arrive
 //           (each way), to see how the game plays over a slow connection.
+//   MAX_LOBBIES       lobbies running at once (default 50); past that, joining
+//                     a new lobby is refused (existing ones can still be joined)
+//   MAX_CONNECTIONS   players connected at once (default 400)
+//   MAX_PER_ADDRESS   connections from one IP address (default 8)
+//   TRUST_PROXY=1     behind a hosting platform's proxy: take the player's
+//                     address from X-Forwarded-For (otherwise everyone would
+//                     seem to come from the proxy's address)
 //
 // Lag handling: each command a client sends carries a sequence number and the
 // client's own step count. The server replies (in every state message) with
@@ -33,6 +40,13 @@ const ROOT = path.resolve(__dirname, '..');
 const SNAPSHOT_EVERY = 3;  // simulation steps between snapshots (60 Hz / 3 = 20 per second)
 const MAX_NAME = 16;
 const LAG_MS = Math.max(0, Number(process.env.LAG_MS) || 0);
+const MAX_LOBBIES = Number(process.env.MAX_LOBBIES) || 50;
+const MAX_CONNECTIONS = Number(process.env.MAX_CONNECTIONS) || 400;
+const MAX_PER_ADDRESS = Number(process.env.MAX_PER_ADDRESS) || 8;
+const TRUST_PROXY = process.env.TRUST_PROXY === '1';
+// A real player sends a few messages a second (direction changes, clicks).
+// Far more than that is a broken or hostile client: it gets disconnected.
+const MAX_MESSAGES_PER_SECOND = 60;
 
 // Run fn after the fake network delay (or now when there is none).
 const delayed = (fn) => (LAG_MS ? setTimeout(fn, LAG_MS) : fn());
@@ -68,7 +82,8 @@ class Lobby {
     this.accumulator = 0;
     this.stepsSinceSnapshot = 0;
     this.outbox = []; // events since the last snapshot
-    this.timer = setInterval(() => this.tick(), 1000 / sim.SIM_RATE / 2);
+    this.closed = false;
+    this.timer = setInterval(() => this.safeTick(), 1000 / sim.SIM_RATE / 2);
     console.log(`lobby "${name}" created (${this.mode})`);
   }
 
@@ -93,7 +108,7 @@ class Lobby {
 
   // A bot takes over when someone leaves.
   leave(playerId) {
-    if (!this.clients.delete(playerId)) return;
+    if (this.closed || !this.clients.delete(playerId)) return;
     delete this.acks[playerId];
     const player = this.game.players.get(playerId);
     player.name = playerId;
@@ -113,10 +128,22 @@ class Lobby {
   // Queued commands are applied in the step numbered game.tick, so the
   // difference is how far the server's step count is ahead of this client's.
   command(playerId, cmd, seq, step) {
-    if (!this.clients.has(playerId)) return;
+    if (this.closed || !this.clients.has(playerId)) return;
     this.game.queueCommand(playerId, cmd);
     if (Number.isSafeInteger(seq) && Number.isSafeInteger(step)) {
       this.acks[playerId] = { seq, offset: this.game.tick - step };
+    }
+  }
+
+  // A bug in one match must not take down the whole server (every other
+  // lobby with it): if this lobby's update throws, end just this lobby.
+  safeTick() {
+    try {
+      this.tick();
+    } catch (err) {
+      console.error(`lobby "${this.name}" crashed and was closed:`, err);
+      this.broadcast({ t: 'error', message: 'The match hit a problem and was closed.' });
+      this.close();
     }
   }
 
@@ -144,8 +171,13 @@ class Lobby {
   }
 
   close() {
+    if (this.closed) return;
+    this.closed = true;
     clearInterval(this.timer);
-    lobbies.delete(this.name);
+    if (lobbies.get(this.name) === this) lobbies.delete(this.name);
+    // Anyone still here is disconnected (after any last message is sent).
+    for (const conn of this.clients.values()) delayed(() => conn.close(1011));
+    this.clients.clear();
     console.log(`lobby "${this.name}" closed`);
   }
 }
@@ -158,15 +190,40 @@ function handleConnection(conn) {
   let playerId = null;
 
   const send = (msg) => delayed(() => conn.send(JSON.stringify(msg)));
+  let windowStart = Date.now(), messagesInWindow = 0;
 
-  conn.on('message', (text) => delayed(() => {
+  conn.on('message', (text) => {
+    if (conn.closed) return;
+    // Flood protection: too many messages in one second and you're out.
+    const now = Date.now();
+    if (now - windowStart >= 1000) { windowStart = now; messagesInWindow = 0; }
+    if (++messagesInWindow > MAX_MESSAGES_PER_SECOND) {
+      console.log('disconnected a client for flooding');
+      conn.close(1008);
+      return;
+    }
+    delayed(() => {
+      try {
+        onMessage(text);
+      } catch (err) {
+        console.error('error handling a message:', err);
+      }
+    });
+  });
+
+  function onMessage(text) {
     let msg;
     try { msg = JSON.parse(text); } catch { return; }
     if (!msg || typeof msg !== 'object') return;
 
-    if (msg.t === 'join' && !lobby) {
+    if (msg.t === 'join' && !lobby && !conn.closed) {
       const lobbyName = String(msg.lobby || 'main').slice(0, 32);
       const name = String(msg.name || '').replace(/[^\w \-]/g, '').slice(0, MAX_NAME);
+      if (!lobbies.has(lobbyName) && lobbies.size >= MAX_LOBBIES) {
+        send({ t: 'full', lobby: lobbyName, reason: 'The server is busy. Try again soon.' });
+        delayed(() => conn.close());
+        return;
+      }
       lobby = lobbies.get(lobbyName) || new Lobby(lobbyName, String(msg.mode || '1v1'));
       lobbies.set(lobbyName, lobby);
       playerId = lobby.join(conn, name);
@@ -180,7 +237,7 @@ function handleConnection(conn) {
     } else if (msg.t === 'cmd' && lobby) {
       lobby.command(playerId, msg.cmd, msg.seq, msg.step);
     }
-  }));
+  }
 
   conn.on('close', () => delayed(() => {
     if (lobby) lobby.leave(playerId);
@@ -200,7 +257,16 @@ const TYPES = {
 };
 
 const server = http.createServer((req, res) => {
-  const urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  let urlPath;
+  try {
+    urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  } catch {
+    urlPath = null; // malformed address (e.g. a broken %-escape)
+  }
+  if (urlPath === null || urlPath.includes('\0')) { // a null byte would make file reads throw
+    res.writeHead(400).end('Bad request');
+    return;
+  }
   let file = path.resolve(ROOT, '.' + (urlPath === '/' ? '/index.html' : urlPath));
   // Only files inside the game folder, never the server code or git data.
   const rel = path.relative(ROOT, file);
@@ -221,13 +287,39 @@ const server = http.createServer((req, res) => {
   });
 });
 
+// Connection limits: in total, and per IP address.
+let connectionCount = 0;
+const perAddress = new Map(); // address -> open connections
+
+function clientAddress(req) {
+  const forwarded = TRUST_PROXY && req.headers['x-forwarded-for'];
+  return (forwarded ? String(forwarded).split(',')[0].trim() : req.socket.remoteAddress) || '?';
+}
+
 server.on('upgrade', (req, socket) => {
-  if (new URL(req.url, 'http://x').pathname !== '/ws') {
+  let pathname;
+  try { pathname = new URL(req.url, 'http://x').pathname; } catch { pathname = null; }
+  if (pathname !== '/ws') {
     socket.destroy();
     return;
   }
+  const address = clientAddress(req);
+  const fromHere = perAddress.get(address) || 0;
+  if (connectionCount >= MAX_CONNECTIONS || fromHere >= MAX_PER_ADDRESS) {
+    socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+    return;
+  }
   const conn = acceptWebSocket(req, socket);
-  if (conn) handleConnection(conn);
+  if (!conn) return;
+  connectionCount++;
+  perAddress.set(address, fromHere + 1);
+  conn.on('close', () => {
+    connectionCount--;
+    const left = (perAddress.get(address) || 1) - 1;
+    if (left > 0) perAddress.set(address, left);
+    else perAddress.delete(address);
+  });
+  handleConnection(conn);
 });
 
 server.listen(PORT, HOST, () => {

@@ -83,7 +83,7 @@ function startOnline(params) {
       const msg = JSON.parse(e.data);
       if (msg.t === 'full') {
         clearTimeout(timer);
-        reject(new Error(`lobby "${lobby}" is full`));
+        reject(new Error(msg.reason || `lobby "${lobby}" is full`));
       } else if (msg.t === 'welcome') {
         clearTimeout(timer);
         socket = ws;
