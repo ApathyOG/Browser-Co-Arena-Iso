@@ -5,7 +5,8 @@
 // - Runs the real (authoritative) game for each lobby, using the very same
 //   Map.js / Components.js / Game.js / Bot.js the browser uses.
 //
-// A lobby starts full of bots. Each person who joins takes over a bot.
+// A lobby starts full of bots. Each person who joins takes over a bot (if a
+// round is being played, at the end of that round; they watch until then).
 // Clients send commands; the server sends back state snapshots and events.
 //
 // Settings (environment variables):
@@ -37,6 +38,7 @@ const { WebSocketConnection, acceptWebSocket } = require('./websocket');
 const PORT = Number(process.env.PORT) || 8124;
 const HOST = process.env.HOST || '127.0.0.1';
 const ROOT = path.resolve(__dirname, '..');
+const REAL_ROOT = fs.realpathSync.native(ROOT);
 const SNAPSHOT_EVERY = 3;  // simulation steps between snapshots (60 Hz / 3 = 20 per second)
 const MAX_NAME = 16;
 const LAG_MS = Math.max(0, Number(process.env.LAG_MS) || 0);
@@ -75,6 +77,7 @@ class Lobby {
     this.game.allJoined = false;
     this.clients = new Map(); // playerId -> connection
     this.bots = new Map();    // playerId -> Bot
+    this.waiting = new Map(); // playerId -> name: joined mid-round, their bot plays until the round ends
     this.acks = {};           // playerId -> { seq, offset } (see the top of this file)
     for (const id of this.game.players.keys()) this.bots.set(id, new sim.Bot(this.game, id));
 
@@ -88,28 +91,56 @@ class Lobby {
   }
 
   // Give a newcomer the place of a bot, on the team with the fewest people.
+  // In the middle of a round the bot keeps fighting until the round is over
+  // (so nobody takes over a half-dead character); the newcomer watches until then.
   join(conn, name) {
     const humansOnTeam = (team) =>
       [...this.clients.keys()].filter((id) => this.game.players.get(id).team === team).length;
-    const free = [...this.bots.keys()].map((id) => this.game.players.get(id));
+    const free = [...this.bots.keys()].filter((id) => !this.waiting.has(id)).map((id) => this.game.players.get(id));
     if (!free.length) return null;
     free.sort((a, b) => humansOnTeam(a.team) - humansOnTeam(b.team) || a.team - b.team);
     const player = free[0];
 
-    this.bots.delete(player.id);
     this.clients.set(player.id, conn);
-    player.name = name || player.id;
+    this.waiting.set(player.id, name || player.id);
+    if (!this.roundInProgress()) this.takeOver(player.id);
+    else console.log(`lobby "${this.name}": ${name || player.id} joined as ${player.id}, playing from the next round`);
+    this.updateJoined();
+    return player.id;
+  }
+
+  roundInProgress() {
+    return this.game.phase === 'match' && this.game.roundOverTick === null;
+  }
+
+  // A waiting newcomer replaces their bot.
+  takeOver(playerId) {
+    const player = this.game.players.get(playerId);
+    player.name = this.waiting.get(playerId);
+    this.waiting.delete(playerId);
+    this.bots.delete(playerId);
     player.setInputDirection(0, 0);
     player.target = null;
+    player.pendingSlash = null;
+    player.pendingSmash = false;
     this.updateJoined();
     console.log(`lobby "${this.name}": ${player.name} joined as ${player.id}`);
-    return player.id;
+  }
+
+  isWaiting(playerId) {
+    return this.waiting.has(playerId);
   }
 
   // A bot takes over when someone leaves.
   leave(playerId) {
     if (this.closed || !this.clients.delete(playerId)) return;
     delete this.acks[playerId];
+    if (this.waiting.delete(playerId)) { // never took over: their bot is still playing
+      this.updateJoined();
+      console.log(`lobby "${this.name}": ${playerId} left before playing`);
+      if (!this.clients.size) this.close();
+      return;
+    }
     const player = this.game.players.get(playerId);
     player.name = playerId;
     player.setInputDirection(0, 0);
@@ -120,15 +151,28 @@ class Lobby {
   }
 
   updateJoined() {
-    this.game.humans = [...this.clients.keys()];
+    this.game.humans = [...this.clients.keys()].filter((id) => !this.waiting.has(id));
     this.game.allJoined = this.clients.size === this.game.players.size;
+  }
+
+  // What one player gets sent. Hidden from everyone else: where their queued
+  // slash is aimed and whether a smash is queued (a modified client could
+  // show it before it happens), and the damage of hits waiting for someone
+  // to land (the rolls aren't sent before they happen).
+  snapshotFor(playerId, snap = this.game.snapshot()) {
+    return {
+      ...snap,
+      players: snap.players.map((p) => p.id === playerId
+        ? { ...p, pendingHits: [] }
+        : { ...p, pendingHits: [], pendingSlash: null, pendingSmash: false }),
+    };
   }
 
   // seq: the client's command number; step: the client step it applied it in.
   // Queued commands are applied in the step numbered game.tick, so the
   // difference is how far the server's step count is ahead of this client's.
   command(playerId, cmd, seq, step) {
-    if (this.closed || !this.clients.has(playerId)) return;
+    if (this.closed || !this.clients.has(playerId) || this.waiting.has(playerId)) return;
     this.game.queueCommand(playerId, cmd);
     if (Number.isSafeInteger(seq) && Number.isSafeInteger(step)) {
       this.acks[playerId] = { seq, offset: this.game.tick - step };
@@ -159,8 +203,20 @@ class Lobby {
       this.outbox.push(...this.game.drainEvents());
       if (++this.stepsSinceSnapshot >= SNAPSHOT_EVERY) {
         this.stepsSinceSnapshot = 0;
-        this.broadcast({ t: 'state', snap: this.game.snapshot(), events: this.outbox, acks: this.acks });
+        const snap = this.game.snapshot();
+        for (const [id, conn] of this.clients) {
+          const data = JSON.stringify({ t: 'state', snap: this.snapshotFor(id, snap), events: this.outbox, acks: this.acks });
+          delayed(() => conn.send(data));
+        }
         this.outbox = [];
+      }
+      // Between rounds, newcomers who were watching take over their bots.
+      if (this.waiting.size && !this.roundInProgress()) {
+        for (const id of [...this.waiting.keys()]) {
+          this.takeOver(id);
+          const conn = this.clients.get(id);
+          delayed(() => conn.send(JSON.stringify({ t: 'active' })));
+        }
       }
     }
   }
@@ -228,12 +284,16 @@ function handleConnection(conn) {
       lobbies.set(lobbyName, lobby);
       playerId = lobby.join(conn, name);
       if (!playerId) {
-        send({ t: 'full', lobby: lobbyName });
+        send({ t: 'full', lobby: lobbyName, reason: `Lobby "${lobbyName}" is full.` });
         lobby = null;
         delayed(() => conn.close());
         return;
       }
-      send({ t: 'welcome', playerId, lobby: lobbyName, mode: lobby.mode, snap: lobby.game.snapshot() });
+      send({
+        t: 'welcome', playerId, lobby: lobbyName, mode: lobby.mode,
+        waiting: lobby.isWaiting(playerId), // joined mid-round: watching until it ends
+        snap: lobby.snapshotFor(playerId),
+      });
     } else if (msg.t === 'cmd' && lobby) {
       lobby.command(playerId, msg.cmd, msg.seq, msg.step);
     }
@@ -248,12 +308,19 @@ function handleConnection(conn) {
 // ---------------------------------------------------------------------------
 // HTTP: static files
 
+// The only kinds of file served; anything else is "not found".
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.png': 'image/png',
-  '.json': 'application/json',
+};
+
+// Files that must never be served: the server code, and hidden files and
+// folders (.git and the like). `rel` is a path inside ROOT, in its real form.
+const isPrivate = (rel) => {
+  const parts = rel.split(/[\\/]/);
+  return parts[0].toLowerCase() === 'server' || parts.some((part) => part.startsWith('.'));
 };
 
 const server = http.createServer((req, res) => {
@@ -267,23 +334,22 @@ const server = http.createServer((req, res) => {
     res.writeHead(400).end('Bad request');
     return;
   }
-  let file = path.resolve(ROOT, '.' + (urlPath === '/' ? '/index.html' : urlPath));
-  // Only files inside the game folder, never the server code or git data.
-  const rel = path.relative(ROOT, file);
-  if (rel.startsWith('..') || path.isAbsolute(rel) || /^(server|\.git)([\\/]|$)/.test(rel)) {
-    res.writeHead(404).end('Not found');
-    return;
-  }
-  fs.readFile(file, (err, data) => {
-    if (err) {
-      res.writeHead(404).end('Not found');
-      return;
-    }
-    res.writeHead(200, {
-      'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream',
-      'Cache-Control': 'no-store',
+  const notFound = () => res.writeHead(404).end('Not found');
+  const requested = path.resolve(ROOT, '.' + (urlPath === '/' ? '/index.html' : urlPath));
+  // Check the file's real path, as the system names it: on Windows the same
+  // file can be reached as "Server\server.js", "server.\server.js", a short
+  // 8.3 name and so on, so checking the address as typed isn't enough.
+  fs.realpath.native(requested, (err, file) => {
+    if (err) return notFound();
+    const rel = path.relative(REAL_ROOT, file);
+    if (rel.startsWith('..') || path.isAbsolute(rel) || isPrivate(rel)) return notFound();
+    const type = TYPES[path.extname(file).toLowerCase()];
+    if (!type) return notFound();
+    fs.readFile(file, (err2, data) => {
+      if (err2) return notFound();
+      res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+      res.end(data);
     });
-    res.end(data);
   });
 });
 

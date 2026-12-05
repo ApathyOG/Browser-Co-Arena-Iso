@@ -32,6 +32,8 @@ let localPlayerId;
 let bots = [];
 let socket = null; // WebSocket to the server when playing online
 let connectionLost = false;
+let serverError = null;     // what the server said before it closed the connection
+let waitingToPlay = false;  // joined mid-round: watching (a bot plays for us) until it ends
 let lastFrameMs = 0;
 let accumulator = 0;
 let lastMoveKey = '';
@@ -44,10 +46,35 @@ async function startGame() {
       await startOnline(params);
       return;
     } catch (err) {
+      if (err.full) {
+        // There is a server, it just turned us away: say so, and let the player choose.
+        showNotice(err.message, [
+          { label: 'Try again', action: () => location.reload() },
+          { label: 'Play offline', action: () => { hideNotice(); startOffline(params); } },
+        ]);
+        return;
+      }
       console.info(`Playing offline (${err.message})`);
     }
   }
   startOffline(params);
+}
+
+// A message over the game area, with buttons ([{ label, action }]).
+function showNotice(text, buttons = []) {
+  document.getElementById('noticeText').textContent = text;
+  const row = document.getElementById('noticeButtons');
+  row.replaceChildren(...buttons.map(({ label, action }) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.onclick = action;
+    return b;
+  }));
+  document.getElementById('notice').hidden = false;
+}
+
+function hideNotice() {
+  document.getElementById('notice').hidden = true;
 }
 
 function startOffline(params) {
@@ -83,7 +110,9 @@ function startOnline(params) {
       const msg = JSON.parse(e.data);
       if (msg.t === 'full') {
         clearTimeout(timer);
-        reject(new Error(msg.reason || `lobby "${lobby}" is full`));
+        const err = new Error(msg.reason || `Lobby "${lobby}" is full.`);
+        err.full = true;
+        reject(err);
       } else if (msg.t === 'welcome') {
         clearTimeout(timer);
         socket = ws;
@@ -91,17 +120,40 @@ function startOnline(params) {
         game.authoritative = false; // the server decides hits, rounds and phases
         game.loadSnapshot(msg.snap);
         localPlayerId = msg.playerId;
+        waitingToPlay = !!msg.waiting;
         ws.onmessage = (ev) => onServerMessage(JSON.parse(ev.data));
-        ws.onclose = () => { connectionLost = true; };
-        setInfo(`Online · lobby "${msg.lobby}" · ${msg.mode} · you are ${localPlayerId}`);
+        ws.onclose = onConnectionLost;
+        // The lobby's match type is set by whoever made it.
+        const asked = params.get('mode');
+        const note = asked && asked !== msg.mode ? ` (this lobby plays ${msg.mode}, not ${asked})` : '';
+        setInfo(`Online · lobby "${msg.lobby}" · ${msg.mode} · you are ${localPlayerId}${note}`);
         begin();
+        if (waitingToPlay) renderer.setMessage('Match in progress · you join at the start of the next round');
         resolve();
       }
     };
   });
 }
 
+function onConnectionLost() {
+  if (connectionLost) return;
+  connectionLost = true;
+  showNotice(serverError || 'Lost the connection to the server.', [
+    { label: 'Reconnect', action: () => location.reload() },
+  ]);
+}
+
 function onServerMessage(msg) {
+  if (msg.t === 'active') { // the round we were waiting out is over: our character is ours now
+    waitingToPlay = false;
+    lastMoveKey = ''; // send the keys held right now
+    renderer.setMessage(null);
+    return;
+  }
+  if (msg.t === 'error') {
+    serverError = msg.message;
+    return;
+  }
   if (msg.t !== 'state') return;
   const before = new Map([...game.players.values()].map((p) => [p.id, { x: p.x, y: p.y, z: p.z }]));
 
@@ -170,8 +222,9 @@ function gameLoop(nowMs) {
   sendLocalCommands();
 
   // Fixed-step simulation: the same steps happen no matter the frame rate.
-  // Online, this only predicts movement between server updates.
-  accumulator += frameDt;
+  // Online, this only predicts movement between server updates (and stops
+  // when the connection is gone, instead of everyone walking on forever).
+  if (!connectionLost) accumulator += frameDt;
   while (accumulator >= SIM_DT) {
     for (const bot of bots) bot.think();
     if (game.step()) renderer.dirty = true;
@@ -191,6 +244,7 @@ function gameLoop(nowMs) {
 // Everything the local player does becomes a command. Online it goes to the
 // server, and is also applied locally so your own movement feels instant.
 function sendCommand(command) {
+  if (waitingToPlay || connectionLost) return; // a bot is still playing our character
   if (socket && socket.readyState === WebSocket.OPEN) {
     // Queued now, so it's applied in step number `clientStep`.
     const entry = { seq: ++commandSeq, step: clientStep, cmd: command };

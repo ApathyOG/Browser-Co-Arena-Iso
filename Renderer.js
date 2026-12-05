@@ -18,6 +18,7 @@ class Renderer {
     this.damageNumbers = [];   // floating numbers over people who were hit
     this.pendingHitEffects = []; // [{at, event}] hits to show once the blade arrives
     this.chargeFlash = {};     // 'slash' / 'smash' -> time a "not enough charge" flash ends
+    this.message = null;       // a note along the top of the view (see setMessage)
     this.dirty = true;
 
     this.colors = {
@@ -52,6 +53,12 @@ class Renderer {
 
   localPlayer() {
     return this.game.players.get(this.localPlayerId);
+  }
+
+  // Show a note along the top of the view until it's set to null.
+  setMessage(text) {
+    this.message = text;
+    this.dirty = true;
   }
 
   // Turn simulation events into visual effects.
@@ -313,9 +320,17 @@ class Renderer {
     }
     for (const list of byDiag.values()) list.sort((a, b) => (b.x + b.y) - (a.x + a.y));
 
+    // Skip tiles that are entirely off screen (the arena is bigger than the view).
+    const project = (x, y, z) => iso._translatePoint(new Point(x - cam.x, y - cam.y, z));
+    const W = this.canvas.width, H = this.canvas.height, margin = iso.scale * 2;
+    const onScreen = (x, y) => {
+      const top = project(x + 0.5, y + 0.5, this.map.heights[x][y]);
+      const foot = project(x + 0.5, y + 0.5, 0);
+      return top.x > -margin && top.x < W + margin && foot.y > -margin && top.y < H + margin;
+    };
     for (let diag = sizeX + sizeY - 2; diag >= 0; diag--) {
       for (let x = Math.max(0, diag - sizeY + 1); x <= Math.min(sizeX - 1, diag); x++) {
-        this.drawTile(x, diag - x, toView);
+        if (onScreen(x, diag - x)) this.drawTile(x, diag - x, toView);
       }
       for (const p of byDiag.get(diag) || []) this.drawCharacter(p, toView);
     }
@@ -323,7 +338,6 @@ class Renderer {
     // Marks on the ground (smash shockwaves and cracks) go over the floor but
     // under the characters: draw them, then draw anyone standing on them
     // again, back to front.
-    const project = (x, y, z) => iso._translatePoint(new Point(x - cam.x, y - cam.y, z));
     const ground = this.effects.filter((e) => e.drawGround);
     if (ground.length) {
       for (const e of ground) e.drawGround(ctx, project, now);
@@ -339,6 +353,7 @@ class Renderer {
     ctx.restore();
     this.drawChargeBars(now);
     this.drawRoundBanner(now);
+    if (this.message) this.drawStrip(this.message);
   }
 
   drawRoundBanner(now) {

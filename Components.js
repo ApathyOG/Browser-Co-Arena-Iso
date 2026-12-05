@@ -200,10 +200,13 @@ class CharacterComponent extends MovingComponent {
   // Movement, plus refilling the attack charges.
   update(dt, map) {
     const moved = super.update(dt, map);
-    const before = this.slashCharge + this.smashCharge;
+    // Only counts as a change when the whole number shown on the charge bar
+    // changes, so refilling doesn't force a full redraw every frame.
+    const shown = () => Math.floor(this.slashCharge) * 1000 + Math.floor(this.smashCharge);
+    const before = shown();
     this.slashCharge = Math.min(MAX_CHARGE, this.slashCharge + SLASH_RECHARGE_RATE * dt);
     this.smashCharge = Math.min(MAX_CHARGE, this.smashCharge + SMASH_RECHARGE_RATE * dt);
-    return moved || this.slashCharge + this.smashCharge !== before;
+    return moved || shown() !== before;
   }
 
   // Use up charge for an attack. Returns false (and uses nothing) if there

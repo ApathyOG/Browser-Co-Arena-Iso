@@ -79,9 +79,10 @@ class Game {
     // it then only runs movement, and leaves slashes, damage and match flow
     // to the server.
     this.authoritative = true;
-    // Seeded random numbers for damage rolls, so a game can be replayed
-    // exactly from its seed and commands. Only the authoritative game rolls,
-    // and the state isn't sent to clients (they could predict the rolls).
+    // The game's own random numbers for damage rolls (bots use Math.random,
+    // so a match can't be replayed from this seed alone). Only the
+    // authoritative game rolls, and the state isn't sent to clients (they
+    // could predict the rolls).
     this.rngState = (Math.random() * 2 ** 32) >>> 0;
   }
 

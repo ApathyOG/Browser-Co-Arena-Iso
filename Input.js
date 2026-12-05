@@ -6,13 +6,15 @@ class Input {
     this.smashQueued = false;
     this.clicks = [];
 
+    // Keys are tracked by where they are on the keyboard (e.code), not the
+    // letter they type, so "WASD" is the same four keys on AZERTY, Dvorak etc.
+    const GAME_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space'];
     window.addEventListener('keydown', (e) => {
-      const k = e.key.toLowerCase();
-      if ('wasd '.includes(k)) e.preventDefault();
-      if (k === ' ' && !e.repeat) this.smashQueued = true;
-      this.keys.add(k);
+      if (GAME_KEYS.includes(e.code)) e.preventDefault();
+      if (e.code === 'Space' && !e.repeat) this.smashQueued = true;
+      this.keys.add(e.code);
     });
-    window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
+    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     // Drop held keys when the window loses focus so the player doesn't keep walking.
     window.addEventListener('blur', () => this.keys.clear());
 
@@ -36,10 +38,10 @@ class Input {
   // In Isomer's projection +x points up-right and +y points up-left.
   moveDirection() {
     let sx = 0, sy = 0; // screen right, screen up
-    if (this.isDown('w')) sy += 1;
-    if (this.isDown('s')) sy -= 1;
-    if (this.isDown('d')) sx += 1;
-    if (this.isDown('a')) sx -= 1;
+    if (this.isDown('KeyW')) sy += 1;
+    if (this.isDown('KeyS')) sy -= 1;
+    if (this.isDown('KeyD')) sx += 1;
+    if (this.isDown('KeyA')) sx -= 1;
     if (sx === 0 && sy === 0) return null;
     const dx = sy + sx;
     const dy = sy - sx;
