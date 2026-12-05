@@ -45,7 +45,7 @@ function handleInput() {
     if (click.button === 'right') {
       world.addSlash(spot.x, spot.y, spot.z, performance.now());
     } else if (click.ctrl) {
-      player.leapTo(spot.x, spot.y);
+      player.leapTo(spot.x, spot.y, world.map);
     } else {
       player.moveTo(spot.x, spot.y);
     }

@@ -1,6 +1,10 @@
 const GRAVITY = 25;     // tiles / s^2
 const JUMP_SPEED = 7;   // tiles / s, apex is about 1 tile
 const STEP_HEIGHT = 0.5; // highest ledge you can walk up without jumping
+// Leap tuning: the arc gets taller (and so slower) the farther you leap.
+const LEAP_MAX_DISTANCE = 12;      // tiles
+const LEAP_BASE_HEIGHT = 1;        // arc height of a very short leap
+const LEAP_HEIGHT_PER_TILE = 0.25; // extra arc height per tile of distance
 
 // Anything that moves around the map with simple physics and collision.
 class MovingComponent {
@@ -27,17 +31,32 @@ class MovingComponent {
     this.onGround = false;
   }
 
-  // Jump toward a point, landing on it if it's within range.
-  leapTo(x, y) {
+  // Leap in an arc toward a point. Farther leaps go higher and take longer;
+  // anything beyond LEAP_MAX_DISTANCE lands at max range in that direction.
+  leapTo(x, y, map) {
     if (!this.onGround) return;
-    const dx = x - this.x, dy = y - this.y;
-    const dist = Math.hypot(dx, dy);
-    this.jump();
+    let dx = x - this.x, dy = y - this.y;
+    let dist = Math.hypot(dx, dy);
+    if (dist > LEAP_MAX_DISTANCE) {
+      dx *= LEAP_MAX_DISTANCE / dist;
+      dy *= LEAP_MAX_DISTANCE / dist;
+      dist = LEAP_MAX_DISTANCE;
+    }
+    const landZ = map.groundUnder(this.x + dx, this.y + dy, this.radius);
+    // Peak of the arc, kept at least half a tile above the landing spot.
+    const apex = Math.max(
+      this.z + LEAP_BASE_HEIGHT + dist * LEAP_HEIGHT_PER_TILE,
+      landZ + 0.5
+    );
+    const vz = Math.sqrt(2 * GRAVITY * (apex - this.z));
+    const airTime = vz / GRAVITY + Math.sqrt((2 * (apex - landZ)) / GRAVITY);
+
+    this.vz = vz;
+    this.onGround = false;
     this.target = null;
-    if (dist < 0.01) return;
-    const airTime = (2 * JUMP_SPEED) / GRAVITY;
-    const speed = Math.min(dist / airTime, this.speed * 2);
-    this.airVelocity = { x: (dx / dist) * speed, y: (dy / dist) * speed };
+    this.airVelocity = dist < 0.01
+      ? null
+      : { x: dx / airTime, y: dy / airTime };
   }
 
   // Returns true if anything visible changed.
