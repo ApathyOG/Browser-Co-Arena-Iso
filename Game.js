@@ -16,6 +16,15 @@ const SLASH_RANGE = 6;        // tiles; slashes stop early at walls
 const SLASH_DAMAGE = 25;
 const SLASH_HALF_WIDTH = 0.2; // tiles either side of the slash line that count as a hit
 const ROUND_RESET_SECONDS = 3; // pause after a round is won before everyone respawns
+const COUNTDOWN_SECONDS = 10;  // once everyone has joined, before round 1
+const ROUNDS_TO_WIN = 2;       // best of 3
+const MATCH_OVER_SECONDS = 8;  // results screen before going back to the lobby
+
+// Match flow:
+//   waiting    not everyone has joined; bots fill the empty places and hits do no damage
+//   countdown  everyone is here; COUNTDOWN_SECONDS until round 1 (still no damage)
+//   match      rounds are played until a team wins ROUNDS_TO_WIN of them
+//   matchOver  results; then back to waiting (or straight to a new countdown)
 
 // Shortest distance from point p to the segment a-b (x/y only).
 function distanceToSegment(p, a, b) {
@@ -52,6 +61,69 @@ class Game {
     this.scores = {};         // team -> rounds won
     this.roundOverTick = null; // tick the current round ended, or null while playing
     this.roundWinner = null;   // winning team of the round that just ended (null = draw)
+    this.phase = 'waiting';
+    this.phaseEndsTick = null; // when the countdown / results screen ends
+    this.matchWinner = null;
+    this.allJoined = true;     // set by a server lobby; a single-player game is always full
+    this.humans = [];          // ids of players controlled by people (for display)
+    // A client predicting movement between server updates sets this to false:
+    // it then only runs movement, and leaves slashes, damage and match flow
+    // to the server.
+    this.authoritative = true;
+  }
+
+  setPhase(phase, seconds = null) {
+    this.phase = phase;
+    this.phaseEndsTick = seconds === null ? null : this.tick + Math.round(seconds * SIM_RATE);
+    this.events.push({ type: 'phase', tick: this.tick, phase, endsTick: this.phaseEndsTick });
+  }
+
+  updatePhase() {
+    switch (this.phase) {
+      case 'waiting':
+        if (this.allJoined) this.setPhase('countdown', COUNTDOWN_SECONDS);
+        break;
+      case 'countdown':
+        if (!this.allJoined) this.setPhase('waiting');
+        else if (this.tick >= this.phaseEndsTick) this.startMatch();
+        break;
+      case 'match':
+        if (this.roundOverTick === null) {
+          this.checkRoundOver();
+        } else if (this.tick - this.roundOverTick >= ROUND_RESET_SECONDS * SIM_RATE) {
+          this.startNextRound();
+        }
+        break;
+      case 'matchOver':
+        if (this.tick >= this.phaseEndsTick) {
+          this.resetMatch();
+          this.setPhase('waiting'); // goes straight to a countdown if everyone is still here
+        }
+        break;
+    }
+  }
+
+  resetMatch() {
+    this.round = 1;
+    for (const team of Object.keys(this.scores)) this.scores[team] = 0;
+    this.roundOverTick = null;
+    this.roundWinner = null;
+    this.matchWinner = null;
+    this.respawnAll();
+  }
+
+  startMatch() {
+    this.resetMatch();
+    this.setPhase('match');
+    this.events.push({ type: 'roundStart', tick: this.tick, round: this.round });
+  }
+
+  respawnAll() {
+    const slots = {};
+    for (const player of this.players.values()) {
+      const slot = slots[player.team] = (slots[player.team] ?? -1) + 1;
+      this.placeAtSpawn(player, slot);
+    }
   }
 
   // Build players for a match type, e.g. '2v2' -> p1,p2 on team 0; p3,p4 on team 1.
@@ -95,7 +167,6 @@ class Game {
 
     this.roundWinner = standing.size ? [...standing][0] : null; // null = everyone down at once
     if (this.roundWinner !== null) this.scores[this.roundWinner]++;
-    this.roundOverTick = this.tick;
     this.events.push({
       type: 'roundOver',
       tick: this.tick,
@@ -103,17 +174,21 @@ class Game {
       winner: this.roundWinner,
       scores: { ...this.scores },
     });
+
+    if (this.roundWinner !== null && this.scores[this.roundWinner] >= ROUNDS_TO_WIN) {
+      this.matchWinner = this.roundWinner;
+      this.setPhase('matchOver', MATCH_OVER_SECONDS);
+      this.events.push({ type: 'matchOver', tick: this.tick, winner: this.matchWinner, scores: { ...this.scores } });
+    } else {
+      this.roundOverTick = this.tick;
+    }
   }
 
   startNextRound() {
     this.round++;
     this.roundOverTick = null;
     this.roundWinner = null;
-    const slots = {};
-    for (const player of this.players.values()) {
-      const slot = slots[player.team] = (slots[player.team] ?? -1) + 1;
-      this.placeAtSpawn(player, slot);
-    }
+    this.respawnAll();
     this.events.push({ type: 'roundStart', tick: this.tick, round: this.round });
   }
 
@@ -138,6 +213,7 @@ class Game {
 
     for (const player of this.players.values()) {
       if (player.update(SIM_DT, this.map)) changed = true;
+      if (!this.authoritative) continue;
       if (player.pendingHits.length && player.onGround) {
         for (const hit of player.pendingHits) this.applyHit(player, hit);
         player.pendingHits = [];
@@ -149,11 +225,10 @@ class Game {
       }
     }
 
-    if (this.roundOverTick === null) {
-      this.checkRoundOver();
-    } else if (this.tick - this.roundOverTick >= ROUND_RESET_SECONDS * SIM_RATE) {
-      this.startNextRound();
-      changed = true;
+    if (this.authoritative) {
+      const before = this.phase + this.round;
+      this.updatePhase();
+      if (before !== this.phase + this.round) changed = true;
     }
     this.tick++;
     return changed;
@@ -253,13 +328,15 @@ class Game {
 
   applyHit(target, hit) {
     if (target.knockedOut) return;
-    target.health = Math.max(0, target.health - hit.damage);
+    // Outside a match (waiting / countdown / results) hits land but do no damage.
+    const damage = this.phase === 'match' && this.roundOverTick === null ? hit.damage : 0;
+    target.health = Math.max(0, target.health - damage);
     this.events.push({
       type: 'hit',
       tick: this.tick,
       targetId: target.id,
       by: hit.by,
-      damage: hit.damage,
+      damage,
       health: target.health,
     });
     if (target.health === 0) {
@@ -282,6 +359,11 @@ class Game {
       scores: { ...this.scores },
       roundOverTick: this.roundOverTick,
       roundWinner: this.roundWinner,
+      phase: this.phase,
+      phaseEndsTick: this.phaseEndsTick,
+      matchWinner: this.matchWinner,
+      allJoined: this.allJoined,
+      humans: [...this.humans],
       players: [...this.players.values()].map((p) => p.toState()),
     };
   }
@@ -293,6 +375,11 @@ class Game {
     this.scores = { ...snap.scores };
     this.roundOverTick = snap.roundOverTick;
     this.roundWinner = snap.roundWinner;
+    this.phase = snap.phase;
+    this.phaseEndsTick = snap.phaseEndsTick;
+    this.matchWinner = snap.matchWinner;
+    this.allJoined = snap.allJoined;
+    this.humans = [...snap.humans];
     const seen = new Set();
     for (const s of snap.players) {
       let player = this.players.get(s.id);

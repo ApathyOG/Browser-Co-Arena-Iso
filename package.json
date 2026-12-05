@@ -1,0 +1,8 @@
+{
+  "name": "isometric-arena",
+  "private": true,
+  "description": "Isometric arena fighter with a small multiplayer server (no dependencies).",
+  "scripts": {
+    "start": "node server/server.js"
+  }
+}

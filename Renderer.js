@@ -93,7 +93,9 @@ class Renderer {
       if (until <= now) this.hitFlash.delete(id);
     }
     this.updateAnimations(dt, now);
-    if (this.game.roundOverTick !== null || this.roundStartBanner) this.dirty = true;
+    if (this.game.roundOverTick !== null || this.roundStartBanner || this.game.phase !== 'match') {
+      this.dirty = true; // banners with countdowns
+    }
   }
 
   teamName(team) {
@@ -197,7 +199,16 @@ class Renderer {
 
   drawRoundBanner(now) {
     const g = this.game;
-    if (g.roundOverTick !== null) {
+    const secondsLeft = () => Math.max(0, Math.ceil((g.phaseEndsTick - g.tick) / SIM_RATE));
+    if (g.phase === 'waiting') {
+      const humans = g.humans.length, total = g.players.size;
+      this.drawStrip(`Waiting for players (${humans}/${total}) · practice: hits do no damage`);
+    } else if (g.phase === 'countdown') {
+      this.drawBanner(`Match starts in ${secondsLeft()}`, `Best of 3 rounds · hits do no damage yet`);
+    } else if (g.phase === 'matchOver') {
+      const s = Object.values(g.scores).join(' – ');
+      this.drawBanner(`${this.teamName(g.matchWinner)} wins the match!`, `${s} · back to the lobby in ${secondsLeft()}…`);
+    } else if (g.roundOverTick !== null) {
       const left = Math.max(0, ROUND_RESET_SECONDS - (g.tick - g.roundOverTick) / SIM_RATE);
       const title = g.roundWinner === null ? 'Draw!' : `${this.teamName(g.roundWinner)} wins round ${g.round}`;
       this.drawBanner(title, `Next round in ${Math.ceil(left)}…`);
@@ -205,6 +216,20 @@ class Renderer {
       if (now >= this.roundStartBanner.until) this.roundStartBanner = null;
       else this.drawBanner(this.roundStartBanner.text, 'Fight!');
     }
+  }
+
+  // Thin message bar along the top, for things that aren't urgent.
+  drawStrip(text) {
+    const ctx = this.iso.canvas.ctx;
+    const w = this.canvas.width;
+    ctx.save();
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    ctx.fillRect(0, 0, w, 72);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '40px sans-serif';
+    ctx.fillText(text, w / 2, 50);
+    ctx.restore();
   }
 
   drawBanner(title, subtitle) {

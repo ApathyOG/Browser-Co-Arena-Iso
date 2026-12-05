@@ -2,9 +2,13 @@
 // Entry point: sets up a match, turns local input into commands, and runs
 // the fixed-step simulation plus rendering.
 //
-// Try other match types with ?mode=2v2 or ?mode=1v4, and play as another
-// player with ?player=p2. Every other player is an AI bot; set their skill
-// with ?ai=easy|normal|hard, or turn them off with ?ai=off.
+// Online (when served by server/server.js): joins a lobby on the server.
+//   ?lobby=name  which lobby to join (default "main"); share the link to play together
+//   ?mode=2v2    match type, chosen by whoever creates the lobby
+//   ?name=Ryan   your display name
+// Offline (any other web server, or ?offline): you against local bots.
+//   ?mode=2v2 or ?mode=1v4, ?player=p2 to pick your character,
+//   ?ai=easy|normal|hard or ?ai=off for the bots.
 
 const MAX_FRAME_TIME = 0.25; // seconds of simulation to catch up after a stall
 
@@ -13,21 +17,31 @@ let renderer;
 let input;
 let localPlayerId;
 let bots = [];
+let socket = null; // WebSocket to the server when playing online
+let connectionLost = false;
 let lastFrameMs = 0;
 let accumulator = 0;
 let lastMoveKey = '';
 let fpsAccumulator = { frames: 0, time: 0 };
 
-function startGame() {
+async function startGame() {
   const params = new URLSearchParams(location.search);
-  const mode = params.get('mode') || '1v1';
+  if (!params.has('offline')) {
+    try {
+      await startOnline(params);
+      return;
+    } catch (err) {
+      console.info(`Playing offline (${err.message})`);
+    }
+  }
+  startOffline(params);
+}
 
+function startOffline(params) {
+  const mode = params.get('mode') || '1v1';
   game = Game.createMatch(TileMap.arena(20), mode);
   localPlayerId = game.players.has(params.get('player')) ? params.get('player') : 'p1';
-
-  const canvas = document.getElementById('game');
-  renderer = new Renderer(canvas, game, localPlayerId);
-  input = new Input(canvas);
+  game.humans = [localPlayerId];
 
   const ai = params.get('ai') || 'normal';
   if (ai !== 'off') {
@@ -35,11 +49,57 @@ function startGame() {
       .filter((id) => id !== localPlayerId)
       .map((id) => new Bot(game, id, ai));
   }
+  setInfo(`Offline · ${MATCH_MODES[mode] ? mode : '1v1'} · you are ${localPlayerId}` +
+    (bots.length ? ` · AI: ${BOT_DIFFICULTY[ai] ? ai : 'normal'}` : ''));
+  begin();
+}
 
-  document.getElementById('match').textContent =
-    `${MATCH_MODES[mode] ? mode : '1v1'} · you are ${localPlayerId}` +
-    (bots.length ? ` · AI: ${BOT_DIFFICULTY[ai] ? ai : 'normal'}` : '');
+// Connect to the server and join a lobby. Rejects if there's no server.
+function startOnline(params) {
+  const lobby = params.get('lobby') || 'main';
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+    const timer = setTimeout(() => { ws.close(); reject(new Error('no server')); }, 3000);
+    ws.onerror = () => { clearTimeout(timer); reject(new Error('no server')); };
 
+    ws.onopen = () => ws.send(JSON.stringify({
+      t: 'join', lobby, mode: params.get('mode') || '1v1', name: params.get('name') || '',
+    }));
+
+    ws.onmessage = (e) => {
+      const msg = JSON.parse(e.data);
+      if (msg.t === 'full') {
+        clearTimeout(timer);
+        reject(new Error(`lobby "${lobby}" is full`));
+      } else if (msg.t === 'welcome') {
+        clearTimeout(timer);
+        socket = ws;
+        game = Game.createMatch(TileMap.arena(20), msg.mode);
+        game.authoritative = false; // the server decides hits, rounds and phases
+        game.loadSnapshot(msg.snap);
+        localPlayerId = msg.playerId;
+        ws.onmessage = (ev) => onServerMessage(JSON.parse(ev.data));
+        ws.onclose = () => { connectionLost = true; };
+        setInfo(`Online · lobby "${msg.lobby}" · ${msg.mode} · you are ${localPlayerId}`);
+        begin();
+        resolve();
+      }
+    };
+  });
+}
+
+function onServerMessage(msg) {
+  if (msg.t !== 'state') return;
+  // The server's state is the truth: replace ours, then show its events.
+  game.loadSnapshot(msg.snap);
+  renderer.addEvents(msg.events, performance.now());
+  renderer.dirty = true;
+}
+
+function begin() {
+  const canvas = document.getElementById('game');
+  renderer = new Renderer(canvas, game, localPlayerId);
+  input = new Input(canvas);
   requestAnimationFrame((t) => {
     lastFrameMs = t;
     requestAnimationFrame(gameLoop);
@@ -53,6 +113,7 @@ function gameLoop(nowMs) {
   sendLocalCommands();
 
   // Fixed-step simulation: the same steps happen no matter the frame rate.
+  // Online, this only predicts movement between server updates.
   accumulator += frameDt;
   while (accumulator >= SIM_DT) {
     for (const bot of bots) bot.think();
@@ -60,7 +121,8 @@ function gameLoop(nowMs) {
     accumulator -= SIM_DT;
   }
 
-  renderer.addEvents(game.drainEvents(), nowMs);
+  const localEvents = game.drainEvents();
+  if (!socket) renderer.addEvents(localEvents, nowMs); // online, events come from the server
   renderer.update(frameDt, nowMs);
   renderer.render(nowMs);
   updateHud(frameDt);
@@ -68,10 +130,12 @@ function gameLoop(nowMs) {
   requestAnimationFrame(gameLoop);
 }
 
-// Everything the local player does becomes a command. For online play this
-// is the one place that changes: send the command to the server instead of
-// (or as well as) straight into the local game.
+// Everything the local player does becomes a command. Online it goes to the
+// server, and is also applied locally so your own movement feels instant.
 function sendCommand(command) {
+  if (socket && socket.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify({ t: 'cmd', cmd: command }));
+  }
   game.queueCommand(localPlayerId, command);
 }
 
@@ -99,6 +163,12 @@ function sendLocalCommands() {
   }
 }
 
+function setInfo(text) {
+  document.getElementById('match').textContent = text;
+}
+
+const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
 function updateHud(dt) {
   fpsAccumulator.frames++;
   fpsAccumulator.time += dt;
@@ -106,14 +176,18 @@ function updateHud(dt) {
   const fps = Math.round(fpsAccumulator.frames / fpsAccumulator.time);
   fpsAccumulator = { frames: 0, time: 0 };
   const me = game.players.get(localPlayerId);
-  document.getElementById('fps').textContent = `${fps} fps`;
+  document.getElementById('fps').textContent = connectionLost ? 'Disconnected' : `${fps} fps`;
   document.getElementById('position').textContent =
     `x ${me.x.toFixed(1)}  y ${me.y.toFixed(1)}  z ${me.z.toFixed(1)}`;
   document.getElementById('players').innerHTML = [...game.players.values()]
-    .map((p) => `<li>${p.id === localPlayerId ? '<b>' + p.name + '</b>' : p.name}`
-      + (bots.some((b) => b.playerId === p.id) ? ' [AI]' : '')
-      + ` (${renderer.teamName(p.team)}): ${p.knockedOut ? 'KO' : p.health}</li>`)
+    .map((p) => {
+      const name = escapeHtml(p.name);
+      return `<li>${p.id === localPlayerId ? `<b>${name}</b>` : name}`
+        + (game.humans.includes(p.id) ? '' : ' [AI]')
+        + ` (${renderer.teamName(p.team)}): ${p.knockedOut ? 'KO' : p.health}</li>`;
+    })
     .join('');
-  document.getElementById('score').textContent = `Round ${game.round} · ` +
+  const phase = { waiting: 'Lobby', countdown: 'Starting', match: `Round ${game.round}`, matchOver: 'Match over' }[game.phase];
+  document.getElementById('score').textContent = `${phase} · ` +
     Object.entries(game.scores).map(([team, s]) => `${renderer.teamName(+team)} ${s}`).join(' – ');
 }

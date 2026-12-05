@@ -1,0 +1,214 @@
+// Multiplayer game server. No dependencies: run with `node server/server.js`.
+//
+// - Serves the game's files over HTTP.
+// - Accepts WebSocket connections at /ws.
+// - Runs the real (authoritative) game for each lobby, using the very same
+//   Map.js / Components.js / Game.js / Bot.js the browser uses.
+//
+// A lobby starts full of bots. Each person who joins takes over a bot.
+// Clients send commands; the server sends back state snapshots and events.
+//
+// Settings (environment variables):
+//   PORT  default 8124
+//   HOST  default 127.0.0.1 (this computer only). Use 0.0.0.0 to let other
+//         machines on your network join.
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { WebSocketConnection, acceptWebSocket } = require('./websocket');
+
+const PORT = Number(process.env.PORT) || 8124;
+const HOST = process.env.HOST || '127.0.0.1';
+const ROOT = path.resolve(__dirname, '..');
+const SNAPSHOT_EVERY = 3;  // simulation steps between snapshots (60 Hz / 3 = 20 per second)
+const MAX_NAME = 16;
+
+// ---------------------------------------------------------------------------
+// Load the shared game code. The files are plain browser scripts, so run them
+// in a sandbox and pull out what we need.
+const sim = vm.runInNewContext(
+  ['Map.js', 'Components.js', 'Game.js', 'Bot.js']
+    .map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8'))
+    .join('\n;\n') +
+    '\n;({ TileMap, Game, Bot, MATCH_MODES, SIM_RATE });',
+  { console }
+);
+
+// ---------------------------------------------------------------------------
+// Lobbies
+
+const lobbies = new Map(); // name -> Lobby
+
+class Lobby {
+  constructor(name, mode) {
+    this.name = name;
+    this.mode = sim.MATCH_MODES[mode] ? mode : '1v1';
+    this.game = sim.Game.createMatch(sim.TileMap.arena(20), this.mode);
+    this.game.allJoined = false;
+    this.clients = new Map(); // playerId -> connection
+    this.bots = new Map();    // playerId -> Bot
+    for (const id of this.game.players.keys()) this.bots.set(id, new sim.Bot(this.game, id));
+
+    this.lastTime = performance.now();
+    this.accumulator = 0;
+    this.stepsSinceSnapshot = 0;
+    this.outbox = []; // events since the last snapshot
+    this.timer = setInterval(() => this.tick(), 1000 / sim.SIM_RATE / 2);
+    console.log(`lobby "${name}" created (${this.mode})`);
+  }
+
+  // Give a newcomer the place of a bot, on the team with the fewest people.
+  join(conn, name) {
+    const humansOnTeam = (team) =>
+      [...this.clients.keys()].filter((id) => this.game.players.get(id).team === team).length;
+    const free = [...this.bots.keys()].map((id) => this.game.players.get(id));
+    if (!free.length) return null;
+    free.sort((a, b) => humansOnTeam(a.team) - humansOnTeam(b.team) || a.team - b.team);
+    const player = free[0];
+
+    this.bots.delete(player.id);
+    this.clients.set(player.id, conn);
+    player.name = name || player.id;
+    player.setInputDirection(0, 0);
+    player.target = null;
+    this.updateJoined();
+    console.log(`lobby "${this.name}": ${player.name} joined as ${player.id}`);
+    return player.id;
+  }
+
+  // A bot takes over when someone leaves.
+  leave(playerId) {
+    if (!this.clients.delete(playerId)) return;
+    const player = this.game.players.get(playerId);
+    player.name = playerId;
+    player.setInputDirection(0, 0);
+    this.bots.set(playerId, new sim.Bot(this.game, playerId));
+    this.updateJoined();
+    console.log(`lobby "${this.name}": ${playerId} left`);
+    if (!this.clients.size) this.close();
+  }
+
+  updateJoined() {
+    this.game.humans = [...this.clients.keys()];
+    this.game.allJoined = this.clients.size === this.game.players.size;
+  }
+
+  command(playerId, cmd) {
+    if (this.clients.has(playerId)) this.game.queueCommand(playerId, cmd);
+  }
+
+  tick() {
+    const now = performance.now();
+    this.accumulator += Math.min(now - this.lastTime, 250);
+    this.lastTime = now;
+    const stepMs = 1000 / sim.SIM_RATE;
+    while (this.accumulator >= stepMs) {
+      this.accumulator -= stepMs;
+      for (const bot of this.bots.values()) bot.think();
+      this.game.step();
+      this.outbox.push(...this.game.drainEvents());
+      if (++this.stepsSinceSnapshot >= SNAPSHOT_EVERY) {
+        this.stepsSinceSnapshot = 0;
+        this.broadcast({ t: 'state', snap: this.game.snapshot(), events: this.outbox });
+        this.outbox = [];
+      }
+    }
+  }
+
+  broadcast(msg) {
+    const data = JSON.stringify(msg);
+    for (const conn of this.clients.values()) conn.send(data);
+  }
+
+  close() {
+    clearInterval(this.timer);
+    lobbies.delete(this.name);
+    console.log(`lobby "${this.name}" closed`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Connections
+
+function handleConnection(conn) {
+  let lobby = null;
+  let playerId = null;
+
+  conn.on('message', (text) => {
+    let msg;
+    try { msg = JSON.parse(text); } catch { return; }
+    if (!msg || typeof msg !== 'object') return;
+
+    if (msg.t === 'join' && !lobby) {
+      const lobbyName = String(msg.lobby || 'main').slice(0, 32);
+      const name = String(msg.name || '').replace(/[^\w \-]/g, '').slice(0, MAX_NAME);
+      lobby = lobbies.get(lobbyName) || new Lobby(lobbyName, String(msg.mode || '1v1'));
+      lobbies.set(lobbyName, lobby);
+      playerId = lobby.join(conn, name);
+      if (!playerId) {
+        conn.send(JSON.stringify({ t: 'full', lobby: lobbyName }));
+        lobby = null;
+        conn.close();
+        return;
+      }
+      conn.send(JSON.stringify({
+        t: 'welcome', playerId, lobby: lobbyName, mode: lobby.mode, snap: lobby.game.snapshot(),
+      }));
+    } else if (msg.t === 'cmd' && lobby) {
+      lobby.command(playerId, msg.cmd);
+    }
+  });
+
+  conn.on('close', () => {
+    if (lobby) lobby.leave(playerId);
+    lobby = null;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// HTTP: static files
+
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png',
+  '.json': 'application/json',
+};
+
+const server = http.createServer((req, res) => {
+  const urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  let file = path.resolve(ROOT, '.' + (urlPath === '/' ? '/index.html' : urlPath));
+  // Only files inside the game folder, never the server code or git data.
+  const rel = path.relative(ROOT, file);
+  if (rel.startsWith('..') || path.isAbsolute(rel) || /^(server|\.git)([\\/]|$)/.test(rel)) {
+    res.writeHead(404).end('Not found');
+    return;
+  }
+  fs.readFile(file, (err, data) => {
+    if (err) {
+      res.writeHead(404).end('Not found');
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream',
+      'Cache-Control': 'no-store',
+    });
+    res.end(data);
+  });
+});
+
+server.on('upgrade', (req, socket) => {
+  if (new URL(req.url, 'http://x').pathname !== '/ws') {
+    socket.destroy();
+    return;
+  }
+  const conn = acceptWebSocket(req, socket);
+  if (conn) handleConnection(conn);
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`Isometric Arena server on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+});
