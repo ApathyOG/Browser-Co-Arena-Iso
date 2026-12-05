@@ -251,7 +251,7 @@ class Renderer {
       const y = (a * v - b * u) / det + this.camera.y;
       const tx = Math.floor(x), ty = Math.floor(y);
       if (!this.map.inBounds(tx, ty)) continue;
-      const tileHeight = this.map.heightAt(tx, ty);
+      const tileHeight = this.map.heights[tx][ty]; // as drawn (walls included)
       if (tileHeight >= h) {
         if (tileHeight === h) return { x, y, z: h };
         return { x: tx + 0.5, y: ty + 0.5, z: tileHeight }; // clicked a side face
@@ -375,8 +375,8 @@ class Renderer {
       return;
     }
     let color = this.colors.tier;
-    if (h >= 3) color = this.colors.wall;
-    else if (h === 1 && x < 7) color = this.colors.block;
+    if (this.map.isWall(x, y)) color = this.colors.wall;
+    else if (h === 1 && x < 10) color = this.colors.block;
     this.iso.add(Shape.Prism(toView(x, y, 0), 1, 1, h), color, true);
   }
 

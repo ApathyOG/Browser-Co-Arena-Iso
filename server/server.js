@@ -57,7 +57,7 @@ class Lobby {
   constructor(name, mode) {
     this.name = name;
     this.mode = sim.MATCH_MODES[mode] ? mode : '1v1';
-    this.game = sim.Game.createMatch(sim.TileMap.arena(20), this.mode);
+    this.game = sim.Game.createMatch(sim.TileMap.arena(), this.mode);
     this.game.allJoined = false;
     this.clients = new Map(); // playerId -> connection
     this.bots = new Map();    // playerId -> Bot

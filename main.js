@@ -52,7 +52,7 @@ async function startGame() {
 
 function startOffline(params) {
   const mode = params.get('mode') || '1v1';
-  game = Game.createMatch(TileMap.arena(20), mode);
+  game = Game.createMatch(TileMap.arena(), mode);
   localPlayerId = game.players.has(params.get('player')) ? params.get('player') : 'p1';
   game.humans = [localPlayerId];
 
@@ -87,7 +87,7 @@ function startOnline(params) {
       } else if (msg.t === 'welcome') {
         clearTimeout(timer);
         socket = ws;
-        game = Game.createMatch(TileMap.arena(20), msg.mode);
+        game = Game.createMatch(TileMap.arena(), msg.mode);
         game.authoritative = false; // the server decides hits, rounds and phases
         game.loadSnapshot(msg.snap);
         localPlayerId = msg.playerId;

@@ -62,7 +62,10 @@ class MovingComponent {
       dy *= LEAP_MAX_DISTANCE / dist;
       dist = LEAP_MAX_DISTANCE;
     }
-    const landZ = map.groundUnder(this.x + dx, this.y + dy, this.radius);
+    let landZ = map.groundUnder(this.x + dx, this.y + dy, this.radius);
+    // Aimed at a wall (or off the map): arc as if landing at our own height;
+    // the wall stops the leap and we drop down in front of it.
+    if (!Number.isFinite(landZ)) landZ = this.z;
     // Peak of the arc, kept at least half a tile above the landing spot.
     const apex = Math.max(
       this.z + LEAP_BASE_HEIGHT + dist * LEAP_HEIGHT_PER_TILE,
