@@ -8,6 +8,7 @@ const STEP_HEIGHT = 0.5; // highest ledge you can walk up without jumping
 const LEAP_MAX_DISTANCE = 12;      // tiles
 const LEAP_BASE_HEIGHT = 1;        // arc height of a very short leap
 const LEAP_HEIGHT_PER_TILE = 0.25; // extra arc height per tile of distance
+const MAX_HEALTH = 8000;
 
 const copyVec = (v) => (v ? { x: v.x, y: v.y } : null);
 
@@ -175,7 +176,7 @@ class CharacterComponent extends MovingComponent {
     super(rest);
     this.team = team;
     this.name = name || rest.id;
-    this.maxHealth = 100;
+    this.maxHealth = MAX_HEALTH;
     this.health = this.maxHealth;
     this.knockedOut = false; // at 0 health: can't act and can't be hit
     // Hits that will apply when this character touches down

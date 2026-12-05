@@ -1,4 +1,5 @@
 const TEAM_NAMES = ['Blue', 'Red', 'Green', 'Gold'];
+const DAMAGE_NUMBER_MS = 1100; // how long a damage number floats
 
 // Draws the game state for one viewer. It only reads the simulation; it never
 // changes it. Each client (or a spectator) has its own Renderer and camera.
@@ -14,6 +15,7 @@ class Renderer {
     this.hitFlash = new Map(); // player id -> time the flash ends
     this.anims = new Map();    // player id -> animation state (view only)
     this.offsets = new Map();  // player id -> {x, y, z} drawn away from the real spot, fading out
+    this.damageNumbers = [];   // floating numbers over people who were hit
     this.dirty = true;
 
     this.colors = {
@@ -60,12 +62,14 @@ class Renderer {
         this.dirty = true;
       } else if (e.type === 'hit') {
         this.hitFlash.set(e.targetId, now + 150);
+        this.addDamageNumber(e, now);
         this.dirty = true;
       } else if (e.type === 'roundStart') {
         // Everyone was teleported to spawn: jump the camera instead of panning.
         const me = this.localPlayer();
         if (me) this.camera = { x: me.x, y: me.y };
         this.effects = [];
+        this.damageNumbers = [];
         this.anims.clear(); // teleporting shouldn't count as walking
         this.roundStartBanner = { text: `Round ${e.round}`, until: now + 1200 };
         this.dirty = true;
@@ -86,9 +90,10 @@ class Renderer {
         this.dirty = true;
       }
     }
-    const before = this.effects.length;
+    const before = this.effects.length + this.damageNumbers.length;
     this.effects = this.effects.filter((e) => e.until > now);
-    if (this.effects.length || before) this.dirty = true;
+    this.damageNumbers = this.damageNumbers.filter((n) => n.until > now);
+    if (this.effects.length || this.damageNumbers.length || before) this.dirty = true;
     for (const [id, until] of this.hitFlash) {
       this.dirty = true; // redraw while flashing and once more when it ends
       if (until <= now) this.hitFlash.delete(id);
@@ -122,6 +127,59 @@ class Renderer {
     const o = this.offsets.get(p.id);
     if (!o) return p;
     return Object.assign(Object.create(p), { x: p.x + o.x, y: p.y + o.y, z: p.z + o.z });
+  }
+
+  // A number that pops up over the head of whoever was hit and floats away.
+  // Yellow: damage you did. Red: damage you took. White: everyone else's.
+  // Grey: practice hits that did no damage (showing what they would have done).
+  addDamageNumber(e, now) {
+    let color = '#ffffff';
+    if (!e.damage) color = '#b0b0b0';
+    else if (e.by === this.localPlayerId) color = '#ffd23f';
+    else if (e.targetId === this.localPlayerId) color = '#ff4a4a';
+    // Hits very close together on the same person go side by side.
+    const stack = this.damageNumbers.filter((n) => n.targetId === e.targetId && now - n.start < 250).length;
+    this.damageNumbers.push({
+      targetId: e.targetId,
+      stack,
+      text: (e.damage || e.rolled || 0).toLocaleString('en-US'),
+      big: (e.damage || e.rolled) >= 1800, // a top-end roll gets a bigger number
+      color,
+      drift: (Math.random() - 0.5) * 50, // spread out numbers that land together
+      start: now,
+      until: now + DAMAGE_NUMBER_MS,
+    });
+  }
+
+  drawDamageNumbers(now, shown) {
+    const ctx = this.iso.canvas.ctx;
+    const cam = this.camera;
+    const byId = new Map(shown.map((p) => [p.id, p]));
+    for (const n of this.damageNumbers) {
+      const p = byId.get(n.targetId);
+      if (!p) continue;
+      const t = (now - n.start) / (n.until - n.start); // 0..1
+      const head = this.iso._translatePoint(new Point(p.x - cam.x, p.y - cam.y, p.z + 1.6));
+      const pop = t < 0.12 ? 1 + 0.6 * (1 - t / 0.12) : 1; // starts big, settles
+      const size = Math.round((n.big ? 58 : 46) * pop);
+      ctx.save();
+      ctx.globalAlpha = t < 0.6 ? 1 : 1 - (t - 0.6) / 0.4; // fade out at the end
+      ctx.font = `bold ${size}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 8;
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+      ctx.fillStyle = n.color;
+      // Numbers that landed almost together sit side by side (right, left, ...).
+      const side = n.stack ? (n.stack % 2 ? 1 : -1) * 115 * Math.ceil(n.stack / 2) : 0;
+      const x = head.x + side + n.drift * t;
+      // Rises above the health bar, quickly at first so the next hit's number
+      // has room, then slowing down.
+      const y = head.y - 40 - 150 * (1 - (1 - t) ** 2);
+      ctx.strokeText(n.text, x, y);
+      ctx.fillText(n.text, x, y);
+      ctx.restore();
+    }
   }
 
   teamName(team) {
@@ -221,6 +279,7 @@ class Renderer {
 
     this.drawEffects(now);
     for (const p of shown) this.drawHealthBar(p);
+    this.drawDamageNumbers(now, shown);
     this.drawRoundBanner(now);
   }
 

@@ -13,7 +13,10 @@
 const SIM_RATE = 60;          // simulation steps per second
 const SIM_DT = 1 / SIM_RATE;  // seconds per step
 const SLASH_RANGE = 6;        // tiles; slashes stop early at walls
-const SLASH_DAMAGE = 25;
+// Each slash that lands does a random amount in this range. With 8000 health
+// (MAX_HEALTH) it takes at least 4 hits to knock someone out.
+const SLASH_DAMAGE_MIN = 1000;
+const SLASH_DAMAGE_MAX = 2000;
 const SLASH_HALF_WIDTH = 0.2; // tiles either side of the slash line that count as a hit
 const ROUND_RESET_SECONDS = 3; // pause after a round is won before everyone respawns
 const COUNTDOWN_SECONDS = 10;  // once everyone has joined, before round 1
@@ -70,6 +73,18 @@ class Game {
     // it then only runs movement, and leaves slashes, damage and match flow
     // to the server.
     this.authoritative = true;
+    // Seeded random numbers for damage rolls, so a game can be replayed
+    // exactly from its seed and commands. Only the authoritative game rolls,
+    // and the state isn't sent to clients (they could predict the rolls).
+    this.rngState = (Math.random() * 2 ** 32) >>> 0;
+  }
+
+  // Random number in [0, 1) from the game's own generator (mulberry32).
+  random() {
+    let t = (this.rngState = (this.rngState + 0x6d2b79f5) >>> 0);
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
   }
 
   setPhase(phase, seconds = null) {
@@ -314,7 +329,8 @@ class Game {
       if (Math.abs(spot.z - from.z) > STEP_HEIGHT) continue; // on a different level
       if (distanceToSegment(spot, from, to) > target.radius + SLASH_HALF_WIDTH) continue;
 
-      const hit = { by: attacker.id, damage: SLASH_DAMAGE };
+      const damage = SLASH_DAMAGE_MIN + Math.floor(this.random() * (SLASH_DAMAGE_MAX - SLASH_DAMAGE_MIN + 1));
+      const hit = { by: attacker.id, damage };
       if (target.onGround) this.applyHit(target, hit);
       else target.pendingHits.push(hit);
     }
@@ -342,6 +358,7 @@ class Game {
       targetId: target.id,
       by: hit.by,
       damage,
+      rolled: hit.damage, // what it would have done in a match (shown during practice)
       health: target.health,
     });
     if (target.health === 0) {
