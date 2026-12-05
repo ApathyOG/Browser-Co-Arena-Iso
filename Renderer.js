@@ -25,7 +25,6 @@ class Renderer {
       base: new Color(120, 120, 120),
       shadow: new Color(0, 0, 0, 0.25),
       slash: '#000000',
-      windup: '#c02020',
     };
     this.partColors = {
       steel: new Color(165, 172, 184),
@@ -140,7 +139,7 @@ class Renderer {
   // right for remote players too: no extra data needs to be sent.
   updateAnimations(dt, now) {
     const STRIDE = 0.9;          // tiles per full walk cycle
-    const STRIKE_MS = 200;       // the swing after the wind-up
+    const ATTACK_MS = 300;
     for (const p of this.game.players.values()) {
       const a = this.animFor(p.id);
       const moved = a.lastX === null ? 0 : Math.hypot(p.x - a.lastX, p.y - a.lastY);
@@ -154,14 +153,8 @@ class Renderer {
       if (a.walkAmount < 0.01) a.walkAmount = 0;
       if (a.walkAmount > 0) this.dirty = true;
 
-      // Raising the sword follows the wind-up in the game state; the swing
-      // itself starts when the slash event arrives.
-      if (p.slashWindup) {
-        a.attackStart = null;
-        a.attackT = ATTACK_WINDUP * (1 - p.slashWindup.ticks / SLASH_WINDUP_TICKS);
-        this.dirty = true;
-      } else if (a.attackStart !== null) {
-        a.attackT = ATTACK_WINDUP + (1 - ATTACK_WINDUP) * (now - a.attackStart) / STRIKE_MS;
+      if (a.attackStart !== null) {
+        a.attackT = (now - a.attackStart) / ATTACK_MS;
         if (a.attackT >= 1) a.attackStart = a.attackT = null;
         this.dirty = true;
       } else {
@@ -385,27 +378,6 @@ class Renderer {
   drawEffects(now) {
     const ctx = this.iso.canvas.ctx;
     const cam = this.camera;
-    // Wind-up warnings: where each slash about to fire will go (from the real
-    // position, which is where it will really fire). They darken as the
-    // moment gets closer.
-    for (const p of this.game.players.values()) {
-      if (!p.slashWindup || p.knockedOut) continue;
-      const { from, to } = this.game.slashLine(p, p.slashWindup);
-      const a = this.iso._translatePoint(new Point(from.x - cam.x, from.y - cam.y, from.z));
-      const b = this.iso._translatePoint(new Point(to.x - cam.x, to.y - cam.y, to.z));
-      const progress = 1 - p.slashWindup.ticks / SLASH_WINDUP_TICKS;
-      ctx.save();
-      ctx.globalAlpha = 0.25 + 0.5 * progress;
-      ctx.strokeStyle = this.colors.windup;
-      ctx.lineWidth = 4;
-      ctx.lineCap = 'round';
-      ctx.setLineDash([14, 12]);
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      ctx.stroke();
-      ctx.restore();
-    }
     for (const e of this.effects) {
       const a = this.iso._translatePoint(new Point(e.from.x - cam.x, e.from.y - cam.y, e.from.z));
       const b = this.iso._translatePoint(new Point(e.to.x - cam.x, e.to.y - cam.y, e.to.z));

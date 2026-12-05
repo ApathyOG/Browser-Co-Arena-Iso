@@ -10,12 +10,10 @@
 // reaction:  seconds behind the bot "sees" where you are; moving dodges its slashes
 // cooldown:  seconds between its slashes (random within the range)
 // thinkEvery: seconds between decisions
-// lead:      how much it aims ahead of a moving target to allow for the slash
-//            wind-up (0 = aims where you were, 1 = where you'll be if you keep going)
 const BOT_DIFFICULTY = {
-  easy:   { aimError: 18, reaction: 0.45, cooldown: [1.6, 2.6], thinkEvery: 0.25, lead: 0 },
-  normal: { aimError: 10, reaction: 0.3,  cooldown: [1.0, 1.8], thinkEvery: 0.15, lead: 0.5 },
-  hard:   { aimError: 5,  reaction: 0.18, cooldown: [0.6, 1.1], thinkEvery: 0.08, lead: 1 },
+  easy:   { aimError: 18, reaction: 0.45, cooldown: [1.6, 2.6], thinkEvery: 0.25 },
+  normal: { aimError: 10, reaction: 0.3,  cooldown: [1.0, 1.8], thinkEvery: 0.15 },
+  hard:   { aimError: 5,  reaction: 0.18, cooldown: [0.6, 1.1], thinkEvery: 0.08 },
 };
 
 const BOT_PREFERRED_RANGE = 4; // tiles from the target it likes to fight at
@@ -48,19 +46,6 @@ class Bot {
     return list && list.length ? list[0] : player;
   }
 
-  // Where the bot expects a target to be when a slash sent now would fire:
-  // its perceived position, carried forward by its perceived movement.
-  aimPoint(player) {
-    const list = this.seen.get(player.id);
-    const spot = this.perceived(player);
-    if (!list || list.length < 2 || !this.skill.lead) return spot;
-    const [a, b] = list;
-    const dt = (b.tick - a.tick) / SIM_RATE;
-    if (dt <= 0) return spot;
-    const ahead = this.skill.lead * SLASH_WINDUP_SECONDS;
-    return { x: a.x + ((b.x - a.x) / dt) * ahead, y: a.y + ((b.y - a.y) / dt) * ahead, z: a.z };
-  }
-
   send(command) {
     this.game.queueCommand(this.playerId, command);
   }
@@ -84,13 +69,13 @@ class Bot {
 
     // Aim at where the bot last "saw" the target standing (a reaction time
     // behind), or at their landing spot if they're mid-leap.
-    const spot = target.onGround ? this.aimPoint(target) : game.predictLanding(target) || target;
+    const spot = target.onGround ? this.perceived(target) : game.predictLanding(target) || target;
     const dx = spot.x - me.x, dy = spot.y - me.y;
     const dist = Math.hypot(dx, dy);
 
     // --- Attack ---
     const sameLevel = Math.abs((spot.z ?? target.z) - me.z) <= STEP_HEIGHT;
-    if (me.onGround && !me.rooted && !me.pendingSlash && sameLevel && dist <= SLASH_RANGE - 0.3 && game.tick >= this.nextSlashTick) {
+    if (me.onGround && sameLevel && dist <= SLASH_RANGE - 0.3 && game.tick >= this.nextSlashTick) {
       const err = ((Math.random() * 2 - 1) * this.skill.aimError * Math.PI) / 180;
       const angle = Math.atan2(dy, dx) + err;
       this.send({ type: 'slash', x: me.x + Math.cos(angle) * dist, y: me.y + Math.sin(angle) * dist });

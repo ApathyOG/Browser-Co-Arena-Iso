@@ -148,7 +148,6 @@ function reconcile(ack, snapTick) {
     // it goes in first.)
     while (i < unacked.length && unacked[i].step <= s) game.applyCommand(me, unacked[i++].cmd);
     me.update(SIM_DT, game.map);
-    game.updateSlash(me);
   }
 }
 

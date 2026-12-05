@@ -15,10 +15,6 @@ const SIM_DT = 1 / SIM_RATE;  // seconds per step
 const SLASH_RANGE = 6;        // tiles; slashes stop early at walls
 const SLASH_DAMAGE = 25;
 const SLASH_HALF_WIDTH = 0.2; // tiles either side of the slash line that count as a hit
-// The attacker stands still raising the sword for this long before the slash
-// fires, with its path shown on the ground, so others have time to dodge.
-const SLASH_WINDUP_SECONDS = 0.3;
-const SLASH_WINDUP_TICKS = Math.round(SLASH_WINDUP_SECONDS * SIM_RATE);
 const ROUND_RESET_SECONDS = 3; // pause after a round is won before everyone respawns
 const COUNTDOWN_SECONDS = 10;  // once everyone has joined, before round 1
 const ROUNDS_TO_WIN = 2;       // best of 3
@@ -44,8 +40,7 @@ function distanceToSegment(p, a, b) {
 //   { type: 'moveTo', x, y }    walk to a point
 //   { type: 'leap',   x, y }    arc toward a point (up to LEAP_MAX_DISTANCE)
 //   { type: 'jump' }
-//   { type: 'slash',  x, y }    attack toward a point; waits until landed, then
-//                               winds up for SLASH_WINDUP_SECONDS before firing
+//   { type: 'slash',  x, y }    attack toward a point; waits until landed
 const COMMANDS = ['move', 'moveTo', 'leap', 'jump', 'slash'];
 
 // Team sizes for each match type. Any list of team sizes works.
@@ -224,9 +219,10 @@ class Game {
         player.pendingHits = [];
         changed = true;
       }
-    }
-    for (const player of this.players.values()) {
-      if (this.updateSlash(player)) changed = true;
+      if (player.pendingSlash && player.onGround) {
+        this.emitSlash(player);
+        changed = true;
+      }
     }
 
     if (this.authoritative) {
@@ -271,34 +267,9 @@ class Game {
     return false;
   }
 
-  // Slash timing for one player, run every step after movement:
-  //   queued slash + on the ground -> wind-up starts (aim is locked, player rooted)
-  //   wind-up runs out             -> the slash fires
-  // A non-authoritative client runs this too, so wind-ups (and the rooting)
-  // show up at once, but only the server fires slashes and decides hits.
-  updateSlash(player) {
-    if (player.slashWindup) {
-      if (--player.slashWindup.ticks > 0) return false;
-      const aim = player.slashWindup;
-      player.slashWindup = null;
-      if (this.authoritative && !player.knockedOut) this.emitSlash(player, aim);
-      return true;
-    }
-    if (player.pendingSlash && player.onGround && !player.knockedOut) {
-      const aim = player.pendingSlash;
-      player.pendingSlash = null;
-      player.slashWindup = { x: aim.x, y: aim.y, ticks: SLASH_WINDUP_TICKS };
-      const dx = aim.x - player.x, dy = aim.y - player.y;
-      const len = Math.hypot(dx, dy);
-      if (len > 0.01) player.facing = { x: dx / len, y: dy / len };
-      return true;
-    }
-    return false;
-  }
-
   // The path a slash from `player` toward `aim` takes: from the ground under
   // the character's center, up to SLASH_RANGE tiles, stopping at the first
-  // tile too tall to walk onto. Also used to draw the wind-up warning.
+  // tile too tall to walk onto.
   slashLine(player, aim) {
     let dx = aim.x - player.x, dy = aim.y - player.y;
     let len = Math.hypot(dx, dy);
@@ -324,7 +295,10 @@ class Game {
     return { from, to };
   }
 
-  emitSlash(player, aim) {
+  // Fire a player's queued slash.
+  emitSlash(player) {
+    const aim = player.pendingSlash;
+    player.pendingSlash = null;
     const { from, to } = this.slashLine(player, aim);
     this.events.push({ type: 'slash', tick: this.tick, playerId: player.id, from, to });
     this.resolveSlashHits(player, from, to);
