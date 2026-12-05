@@ -15,6 +15,7 @@ const SIM_DT = 1 / SIM_RATE;  // seconds per step
 const SLASH_RANGE = 6;        // tiles; slashes stop early at walls
 const SLASH_DAMAGE = 25;
 const SLASH_HALF_WIDTH = 0.2; // tiles either side of the slash line that count as a hit
+const ROUND_RESET_SECONDS = 3; // pause after a round is won before everyone respawns
 
 // Shortest distance from point p to the segment a-b (x/y only).
 function distanceToSegment(p, a, b) {
@@ -47,6 +48,10 @@ class Game {
     this.players = new Map(); // id -> CharacterComponent
     this.pending = [];        // commands waiting for the next step
     this.events = [];         // things that happened, for effects/sounds/network
+    this.round = 1;
+    this.scores = {};         // team -> rounds won
+    this.roundOverTick = null; // tick the current round ended, or null while playing
+    this.roundWinner = null;   // winning team of the round that just ended (null = draw)
   }
 
   // Build players for a match type, e.g. '2v2' -> p1,p2 on team 0; p3,p4 on team 1.
@@ -64,9 +69,52 @@ class Game {
     const slot = [...this.players.values()].filter((p) => p.team === team).length;
     const spawn = this.map.spawnFor(team, slot);
     const player = new CharacterComponent({ id, team, name, x: spawn.x, y: spawn.y });
-    player.z = this.map.groundUnder(spawn.x, spawn.y, player.radius);
     this.players.set(id, player);
+    if (!(team in this.scores)) this.scores[team] = 0;
+    this.placeAtSpawn(player, slot);
     return player;
+  }
+
+  // Put a player at their team's n-th spawn, facing the middle of the map.
+  placeAtSpawn(player, slot) {
+    const spawn = this.map.spawnFor(player.team, slot);
+    const z = this.map.groundUnder(spawn.x, spawn.y, player.radius);
+    const cx = this.map.sizeX / 2 - spawn.x, cy = this.map.sizeY / 2 - spawn.y;
+    const len = Math.hypot(cx, cy) || 1;
+    player.respawn(spawn.x, spawn.y, z, { x: cx / len, y: cy / len });
+  }
+
+  // A round ends when at most one team still has someone standing.
+  checkRoundOver() {
+    const teams = new Set([...this.players.values()].map((p) => p.team));
+    if (teams.size < 2) return; // nobody to fight
+    const standing = new Set(
+      [...this.players.values()].filter((p) => !p.knockedOut).map((p) => p.team)
+    );
+    if (standing.size > 1) return;
+
+    this.roundWinner = standing.size ? [...standing][0] : null; // null = everyone down at once
+    if (this.roundWinner !== null) this.scores[this.roundWinner]++;
+    this.roundOverTick = this.tick;
+    this.events.push({
+      type: 'roundOver',
+      tick: this.tick,
+      round: this.round,
+      winner: this.roundWinner,
+      scores: { ...this.scores },
+    });
+  }
+
+  startNextRound() {
+    this.round++;
+    this.roundOverTick = null;
+    this.roundWinner = null;
+    const slots = {};
+    for (const player of this.players.values()) {
+      const slot = slots[player.team] = (slots[player.team] ?? -1) + 1;
+      this.placeAtSpawn(player, slot);
+    }
+    this.events.push({ type: 'roundStart', tick: this.tick, round: this.round });
   }
 
   removePlayer(id) {
@@ -99,6 +147,13 @@ class Game {
         this.emitSlash(player);
         changed = true;
       }
+    }
+
+    if (this.roundOverTick === null) {
+      this.checkRoundOver();
+    } else if (this.tick - this.roundOverTick >= ROUND_RESET_SECONDS * SIM_RATE) {
+      this.startNextRound();
+      changed = true;
     }
     this.tick++;
     return changed;
@@ -223,6 +278,10 @@ class Game {
   snapshot() {
     return {
       tick: this.tick,
+      round: this.round,
+      scores: { ...this.scores },
+      roundOverTick: this.roundOverTick,
+      roundWinner: this.roundWinner,
       players: [...this.players.values()].map((p) => p.toState()),
     };
   }
@@ -230,6 +289,10 @@ class Game {
   // Replace the current state with a snapshot (e.g. one received from a server).
   loadSnapshot(snap) {
     this.tick = snap.tick;
+    this.round = snap.round;
+    this.scores = { ...snap.scores };
+    this.roundOverTick = snap.roundOverTick;
+    this.roundWinner = snap.roundWinner;
     const seen = new Set();
     for (const s of snap.players) {
       let player = this.players.get(s.id);

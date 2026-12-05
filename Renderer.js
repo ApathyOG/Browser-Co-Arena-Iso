@@ -1,3 +1,5 @@
+const TEAM_NAMES = ['Blue', 'Red', 'Green', 'Gold'];
+
 // Draws the game state for one viewer. It only reads the simulation; it never
 // changes it. Each client (or a spectator) has its own Renderer and camera.
 class Renderer {
@@ -24,14 +26,14 @@ class Renderer {
       slash: '#000000',
     };
     this.partColors = {
-      skin: new Color(224, 182, 140),
-      hair: new Color(60, 40, 25),
-      eyes: new Color(25, 25, 30),
-      pants: new Color(55, 55, 70),
-      shoes: new Color(30, 25, 20),
-      blade: new Color(215, 215, 225),
+      steel: new Color(165, 172, 184),
+      darkSteel: new Color(92, 98, 110),
+      mail: new Color(120, 124, 132),
+      leather: new Color(95, 62, 35),
+      visor: new Color(15, 15, 20),
+      blade: new Color(225, 228, 235),
     };
-    // Shirt/sleeve colour per team; extra teams wrap around.
+    // Tabard, crest and trim colour per team; extra teams wrap around.
     this.teamColors = [
       new Color(40, 70, 160),
       new Color(150, 30, 30),
@@ -58,6 +60,14 @@ class Renderer {
       } else if (e.type === 'hit') {
         this.hitFlash.set(e.targetId, now + 150);
         this.dirty = true;
+      } else if (e.type === 'roundStart') {
+        // Everyone was teleported to spawn: jump the camera instead of panning.
+        const me = this.localPlayer();
+        if (me) this.camera = { x: me.x, y: me.y };
+        this.effects = [];
+        this.anims.clear(); // teleporting shouldn't count as walking
+        this.roundStartBanner = { text: `Round ${e.round}`, until: now + 1200 };
+        this.dirty = true;
       }
     }
   }
@@ -83,6 +93,11 @@ class Renderer {
       if (until <= now) this.hitFlash.delete(id);
     }
     this.updateAnimations(dt, now);
+    if (this.game.roundOverTick !== null || this.roundStartBanner) this.dirty = true;
+  }
+
+  teamName(team) {
+    return TEAM_NAMES[team % TEAM_NAMES.length];
   }
 
   animFor(id) {
@@ -177,13 +192,43 @@ class Renderer {
 
     this.drawEffects(now);
     for (const p of this.game.players.values()) this.drawHealthBar(p);
+    this.drawRoundBanner(now);
+  }
+
+  drawRoundBanner(now) {
+    const g = this.game;
+    if (g.roundOverTick !== null) {
+      const left = Math.max(0, ROUND_RESET_SECONDS - (g.tick - g.roundOverTick) / SIM_RATE);
+      const title = g.roundWinner === null ? 'Draw!' : `${this.teamName(g.roundWinner)} wins round ${g.round}`;
+      this.drawBanner(title, `Next round in ${Math.ceil(left)}…`);
+    } else if (this.roundStartBanner) {
+      if (now >= this.roundStartBanner.until) this.roundStartBanner = null;
+      else this.drawBanner(this.roundStartBanner.text, 'Fight!');
+    }
+  }
+
+  drawBanner(title, subtitle) {
+    const ctx = this.iso.canvas.ctx;
+    const w = this.canvas.width;
+    const y = 300;
+    ctx.save();
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    ctx.fillRect(0, y - 110, w, 200);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 96px sans-serif';
+    ctx.fillText(title, w / 2, y);
+    ctx.font = '48px sans-serif';
+    ctx.fillStyle = '#dddddd';
+    ctx.fillText(subtitle, w / 2, y + 66);
+    ctx.restore();
   }
 
   // Small bar floating above the character's head, drawn on top of everything.
   drawHealthBar(p) {
     if (p.knockedOut) return;
     const cam = this.camera;
-    const head = this.iso._translatePoint(new Point(p.x - cam.x, p.y - cam.y, p.z + 1.45));
+    const head = this.iso._translatePoint(new Point(p.x - cam.x, p.y - cam.y, p.z + 1.6));
     const w = 60, h = 8, x = head.x - w / 2, y = head.y - 16;
     const ctx = this.iso.canvas.ctx;
     const frac = p.maxHealth ? p.health / p.maxHealth : 0;
@@ -227,31 +272,49 @@ class Renderer {
       walkAmount: a.walkAmount,
       air: p.onGround || p.knockedOut ? null : p.vz > 0 ? 'rise' : 'fall',
       attackT: p.knockedOut ? null : a.attackT ?? null,
-      knockedOut: p.knockedOut,
     });
 
     // Rotate the model to face the way the character is facing.
     const angle = Math.atan2(p.facing.y, p.facing.x);
     const cos = Math.cos(angle), sin = Math.sin(angle);
     const pivot = toView(p.x, p.y, p.z);
+    // Knocked out: tip the whole body over backwards onto the ground.
+    const KO_LIFT = 0.15;  // height of the tipping axis (about the depth of the back)
+    const KO_SHIFT = 0.65; // slide forward so the body is centred on its spot
+    const tipPivot = toView(p.x, p.y, p.z + KO_LIFT);
 
-    // Draw far boxes first so near ones cover them (Isomer's depth: x + y - 2z).
+    // Where a point in the character's own space ends up (relative to them).
+    const place = (u, v, z) => {
+      if (p.knockedOut) [u, z] = [-(z - KO_LIFT) + KO_SHIFT, u + KO_LIFT];
+      return { x: u * cos - v * sin, y: u * sin + v * cos, z };
+    };
+
+    // Draw far pieces first so near ones cover them (Isomer's depth: x + y - 2z).
     const placed = boxes.map((b) => {
-      const cu = b.u + b.du / 2, cv = b.v + b.dv / 2;
-      const depth = (cu * cos - cv * sin) + (cu * sin + cv * cos) - 2 * (b.z + b.dz / 2);
-      return { b, depth };
+      const c = place(b.u + b.du / 2, b.v + b.dv / 2, b.z + b.dz / 2);
+      return { b, depth: c.x + c.y - 2 * c.z };
     }).sort((m, n) => n.depth - m.depth);
 
     for (const { b } of placed) {
-      const shape = Shape.Prism(toView(p.x + b.u, p.y + b.v, p.z + b.z), b.du, b.dv, b.dz)
-        .rotateZ(pivot, angle);
-      this.iso.add(shape, this.partColor(p, b.part), true);
+      const origin = toView(p.x + b.u, p.y + b.v, p.z + b.z);
+      let shape;
+      if (b.shape === 'cyl') {
+        // Unit-diameter cylinder stretched to fill the piece's footprint.
+        const base = origin.translate(b.du / 2, b.dv / 2, 0);
+        shape = Shape.Cylinder(base, 0.5, 10, b.dz).scale(base, b.du, b.dv, 1);
+      } else if (b.shape === 'pyr') {
+        shape = Shape.Pyramid(origin, b.du, b.dv, b.dz);
+      } else {
+        shape = Shape.Prism(origin, b.du, b.dv, b.dz);
+      }
+      if (p.knockedOut) shape = shape.rotateY(tipPivot, Math.PI / 2).translate(KO_SHIFT, 0, 0);
+      this.iso.add(shape.rotateZ(pivot, angle), this.partColor(p, b.part), true);
     }
   }
 
   partColor(p, part) {
     if (this.hitFlash.has(p.id)) return new Color(255, 255, 255);
-    const base = part === 'shirt' || part === 'sleeve'
+    const base = part === 'team'
       ? this.teamColors[p.team % this.teamColors.length]
       : this.partColors[part];
     if (!p.knockedOut) return base;

@@ -1,109 +1,113 @@
-// The character's look and animations, as a list of boxes.
+// The character's look and animations: an armored knight built from simple
+// 3D pieces.
 //
-// Boxes are in the character's own space: u points forward, v points to the
+// Pieces are in the character's own space: u points forward, v points to the
 // character's left, z is up, and (0, 0, 0) is the ground under their center.
-// Each box is { u, v, z, du, dv, dz, part } where (u, v, z) is its min corner.
-// The Renderer rotates them to the facing direction and picks colours by part.
+// Each piece is { shape, u, v, z, du, dv, dz, part }:
+//   shape  'box', 'cyl' (rounded, fills the box's footprint) or 'pyr' (pyramid)
+//   u,v,z  min corner of its bounding box; du,dv,dz its size
+//   part   material name; the Renderer picks the colour
+// The Renderer rotates pieces to the facing direction.
 //
 // `anim` describes the current pose:
 //   walkPhase  stride cycle angle (radians), advances with distance walked
 //   walkAmount 0 = standing still, 1 = full stride
 //   air        null on the ground, 'rise' going up, 'fall' coming down
 //   attackT    null, or 0..1 through the slash animation
-//   knockedOut lying on their back
+// (Knocked-out characters use the standing pose; the Renderer tips it over.)
 
-const ATTACK_WINDUP = 0.35; // fraction of the attack spent raising the arm
+const ATTACK_WINDUP = 0.35; // fraction of the attack spent raising the sword
 
 function buildCharacterBoxes(anim) {
-  const boxes = [];
-  const box = (u, v, z, du, dv, dz, part) => boxes.push({ u, v, z, du, dv, dz, part });
+  const pieces = [];
+  const add = (shape, u, v, z, du, dv, dz, part) =>
+    pieces.push({ shape, u, v, z, du, dv, dz, part });
+  // Rounded piece centred on (cu, cv).
+  const cyl = (cu, cv, z, du, dv, dz, part) =>
+    add('cyl', cu - du / 2, cv - dv / 2, z, du, dv, dz, part);
 
   const striking = anim.attackT !== null && anim.attackT >= ATTACK_WINDUP;
   const windingUp = anim.attackT !== null && !striking;
-  // Body drops a little into the strike and leans forward.
-  const crouch = striking ? 0.08 : 0;
-  const lean = striking ? 0.07 : 0;
+  const crouch = striking ? 0.08 : 0; // drop into the strike
+  const lean = striking ? 0.07 : 0;   // and lean forward
 
-  // --- Legs and feet ---
+  // --- Legs: plate greaves over the shins, mail on the thighs, steel boots ---
   for (const side of [1, -1]) {
-    const v = side * 0.09 - 0.065;
+    const v = side * 0.09;
     const phase = anim.walkPhase + (side > 0 ? 0 : Math.PI);
     let swing = Math.sin(phase) * 0.13 * anim.walkAmount;
     let lift = Math.max(0, Math.cos(phase)) * 0.06 * anim.walkAmount;
-    let legZ = 0.06, legH = 0.47;
+    let shin = 0.25;
 
     if (anim.air === 'rise') {
-      // Knees pulled up: one leg forward, one back.
-      swing = side > 0 ? 0.08 : -0.06;
+      swing = side > 0 ? 0.08 : -0.06; // knees up
       lift = side > 0 ? 0.16 : 0.08;
-      legH = 0.36;
+      shin = 0.16;
     } else if (anim.air === 'fall') {
       swing = side > 0 ? 0.04 : -0.04;
       lift = 0.02;
     } else if (striking) {
       swing = side > 0 ? 0.12 : -0.1; // lunge stance
-      legH -= crouch;
+      shin -= crouch;
     }
 
-    box(-0.06 + swing, v, legZ + lift, 0.12, 0.13, legH, 'pants');
-    box(-0.06 + swing, v, lift, 0.21, 0.13, 0.07, 'shoes');
+    add('box', -0.07 + swing, v - 0.065, lift, 0.22, 0.13, 0.08, 'darkSteel'); // sabaton
+    cyl(swing, v, lift + 0.08, 0.13, 0.13, shin, 'steel');                    // greave
+    cyl(swing * 0.6, v, lift + 0.08 + shin, 0.14, 0.14, 0.2, 'mail');        // thigh
   }
 
-  const hipZ = 0.53 - crouch;
-  // --- Hips, torso, neck ---
-  box(-0.08 + lean * 0.5, -0.16, hipZ, 0.16, 0.32, 0.12, 'pants');
-  box(-0.09 + lean, -0.18, hipZ + 0.1, 0.18, 0.36, 0.38, 'shirt');
-  box(-0.035 + lean, -0.04, hipZ + 0.48, 0.07, 0.08, 0.05, 'skin');
+  const hipZ = 0.52 - crouch;
+  // --- Hips and body ---
+  cyl(lean * 0.4, 0, hipZ - 0.04, 0.27, 0.37, 0.14, 'mail');           // mail skirt
+  cyl(lean * 0.6, 0, hipZ + 0.09, 0.26, 0.36, 0.05, 'leather');         // belt
+  cyl(lean, 0, hipZ + 0.13, 0.27, 0.38, 0.35, 'steel');                 // breastplate
+  add('box', 0.115 + lean, -0.1, hipZ - 0.04, 0.035, 0.2, 0.46, 'team'); // tabard
+  cyl(lean, 0, hipZ + 0.48, 0.15, 0.17, 0.05, 'darkSteel');             // gorget
 
-  // --- Head with hair and eyes (the eyes show which way they're facing) ---
-  const headU = -0.1 + lean * 1.3, headZ = hipZ + 0.52;
-  box(headU, -0.1, headZ, 0.2, 0.2, 0.21, 'skin');
-  box(headU - 0.015, -0.11, headZ + 0.16, 0.19, 0.22, 0.08, 'hair');
-  box(headU - 0.02, -0.11, headZ + 0.03, 0.05, 0.22, 0.15, 'hair');
-  box(headU + 0.2, 0.03, headZ + 0.1, 0.012, 0.035, 0.04, 'eyes');
-  box(headU + 0.2, -0.065, headZ + 0.1, 0.012, 0.035, 0.04, 'eyes');
+  // --- Helmet: rounded with a pointed top, visor slit and a team crest ---
+  const headU = lean * 1.3, headZ = hipZ + 0.52;
+  cyl(headU, 0, headZ, 0.25, 0.24, 0.2, 'steel');
+  add('pyr', headU - 0.125, -0.12, headZ + 0.2, 0.25, 0.24, 0.09, 'steel');
+  add('box', headU + 0.11, -0.075, headZ + 0.09, 0.025, 0.15, 0.03, 'visor');
+  add('box', headU - 0.11, -0.02, headZ + 0.22, 0.2, 0.04, 0.12, 'team');
 
-  // --- Arms (right arm is the sword arm) ---
-  const shoulderZ = hipZ + 0.45;
+  // --- Arms: pauldrons, mail upper arms, plate forearms, gauntlets ---
+  const shoulderZ = hipZ + 0.44;
   for (const side of [1, -1]) {
-    const v = side * 0.235 - 0.05;
+    const v = side * 0.24;
     const swordArm = side < 0;
     const legPhase = anim.walkPhase + (side > 0 ? 0 : Math.PI);
-    const swing = -Math.sin(legPhase) * 0.12 * anim.walkAmount; // opposite to the leg
+    const swing = -Math.sin(legPhase) * 0.12 * anim.walkAmount + lean;
+
+    add('pyr', lean - 0.1, v - 0.085, shoulderZ - 0.02, 0.2, 0.17, 0.1, 'steel'); // pauldron
+    cyl(lean, v, shoulderZ - 0.06, 0.2, 0.17, 0.06, 'team');                    // pauldron trim
 
     if (swordArm && windingUp) {
       // Sword raised up and back over the shoulder.
-      box(-0.1, v, shoulderZ, 0.1, 0.1, 0.4, 'sleeve');
-      box(-0.12, v + 0.03, shoulderZ + 0.38, 0.04, 0.04, 0.42, 'blade');
+      cyl(-0.05, v, shoulderZ - 0.04, 0.1, 0.1, 0.42, 'steel');
+      add('box', -0.12, v - 0.06, shoulderZ + 0.36, 0.1, 0.12, 0.03, 'darkSteel'); // crossguard
+      add('box', -0.09, v - 0.02, shoulderZ + 0.39, 0.04, 0.04, 0.46, 'blade');
     } else if (swordArm && striking) {
-      // Arm swung forward and down, blade sweeping to the ground in front.
-      box(0.0 + lean, v, shoulderZ - 0.12, 0.42, 0.1, 0.1, 'sleeve');
-      box(0.42 + lean, v + 0.03, 0.05, 0.05, 0.04, shoulderZ - 0.1, 'blade');
+      // Arm swung forward and down, blade driven into the ground in front.
+      add('box', lean, v - 0.05, shoulderZ - 0.14, 0.44, 0.1, 0.1, 'steel');
+      add('box', 0.4 + lean, v - 0.06, shoulderZ - 0.16, 0.1, 0.12, 0.03, 'darkSteel');
+      add('box', 0.43 + lean, v - 0.02, 0.04, 0.04, 0.04, shoulderZ - 0.2, 'blade');
     } else if (anim.air === 'rise') {
-      box(-0.05, v, shoulderZ - 0.02, 0.1, 0.1, 0.4, 'sleeve'); // arms up
+      cyl(0, v, shoulderZ - 0.04, 0.1, 0.1, 0.42, 'steel'); // arms up
     } else if (anim.air === 'fall') {
       // Arms out to the sides for balance.
-      const out = side > 0 ? v : v - 0.32;
-      box(-0.05, out, shoulderZ - 0.08, 0.1, 0.42, 0.1, 'sleeve');
+      add('box', -0.05, side > 0 ? v - 0.02 : v - 0.38, shoulderZ - 0.1, 0.1, 0.4, 0.1, 'steel');
     } else {
-      box(-0.05 + swing + lean, v, hipZ + 0.02, 0.1, 0.1, 0.43, 'sleeve');
-      box(-0.04 + swing + lean, v + 0.01, hipZ - 0.04, 0.08, 0.08, 0.07, 'skin'); // hand
+      cyl(swing * 0.5, v, shoulderZ - 0.26, 0.1, 0.1, 0.22, 'mail');   // upper arm
+      cyl(swing, v, hipZ + 0.02, 0.11, 0.11, 0.2, 'steel');            // forearm
+      cyl(swing, v, hipZ - 0.05, 0.1, 0.1, 0.07, 'darkSteel');         // gauntlet
+      if (swordArm) {
+        // Sword held point-down at the side.
+        add('box', swing - 0.05, v - 0.06, hipZ - 0.09, 0.1, 0.12, 0.03, 'darkSteel');
+        add('box', swing - 0.02, v - 0.02, 0.06, 0.04, 0.04, hipZ - 0.15, 'blade');
+      }
     }
   }
 
-  if (anim.knockedOut) return boxes.map(layFlat);
-  return boxes;
-}
-
-// Tip a box over onto the character's back: height becomes length along -u.
-function layFlat(b) {
-  return {
-    u: 0.65 - (b.z + b.dz),
-    v: b.v,
-    z: b.u + 0.13,
-    du: b.dz,
-    dv: b.dv,
-    dz: b.du,
-    part: b.part,
-  };
+  return pieces;
 }

@@ -194,6 +194,21 @@ class CharacterComponent extends MovingComponent {
     };
   }
 
+  // Back to full health at a spawn point for a new round. The held movement
+  // direction is kept so a key still held down keeps working.
+  respawn(x, y, z, facing) {
+    this.x = x; this.y = y; this.z = z;
+    this.vz = 0;
+    this.onGround = true;
+    this.target = null;
+    this.airVelocity = null;
+    this.facing = facing;
+    this.pendingSlash = null;
+    this.pendingHits = [];
+    this.health = this.maxHealth;
+    this.knockedOut = false;
+  }
+
   knockOut() {
     this.knockedOut = true;
     this.inputDir = null;
