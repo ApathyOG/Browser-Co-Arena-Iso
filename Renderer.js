@@ -17,6 +17,7 @@ class Renderer {
     this.offsets = new Map();  // player id -> {x, y, z} drawn away from the real spot, fading out
     this.damageNumbers = [];   // floating numbers over people who were hit
     this.pendingHitEffects = []; // [{at, event}] hits to show once the blade arrives
+    this.chargeFlash = {};     // 'slash' / 'smash' -> time a "not enough charge" flash ends
     this.dirty = true;
 
     this.colors = {
@@ -65,6 +66,9 @@ class Renderer {
         attacks.set(e.playerId, effect);
         this.animFor(e.playerId).attackStart = now;
         if (e.type === 'smash') this.shakeFrom(e.at, now);
+        this.dirty = true;
+      } else if (e.type === 'noCharge') {
+        if (e.playerId === this.localPlayerId) this.chargeFlash[e.kind] = now + 400;
         this.dirty = true;
       } else if (e.type === 'hit') {
         // Show the hit when the flying blade or the shockwave gets to the
@@ -333,6 +337,7 @@ class Renderer {
     for (const p of shown) this.drawHealthBar(p);
     this.drawDamageNumbers(now, shown);
     ctx.restore();
+    this.drawChargeBars(now);
     this.drawRoundBanner(now);
   }
 
@@ -355,6 +360,53 @@ class Renderer {
       if (now >= this.roundStartBanner.until) this.roundStartBanner = null;
       else this.drawBanner(this.roundStartBanner.text, 'Fight!');
     }
+  }
+
+  // The local player's attack charges, bottom left. Notches mark one
+  // attack's worth; the bar is dim while there isn't enough for an attack,
+  // and flashes red if you tried anyway.
+  drawChargeBars(now) {
+    const me = this.localPlayer();
+    if (!me) return;
+    const ctx = this.iso.canvas.ctx;
+    const bars = [
+      { kind: 'slash', label: 'Slash · Right-click', value: me.slashCharge, cost: SLASH_CHARGE_COST, color: [90, 160, 235] },
+      { kind: 'smash', label: 'Smash · Space', value: me.smashCharge, cost: SMASH_CHARGE_COST, color: [225, 160, 70] },
+    ];
+    const x = 40, w = 420, h = 30;
+    let y = this.canvas.height - 40 - bars.length * 86;
+    ctx.save();
+    for (const b of bars) {
+      const ready = b.value >= b.cost;
+      const flashing = (this.chargeFlash[b.kind] || 0) > now;
+      if (flashing) this.dirty = true; // keep redrawing until the flash ends
+      const [r, g, bl] = b.color;
+
+      ctx.font = 'bold 26px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+      ctx.fillText(b.label, x + 2, y + 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(b.label, x, y);
+      ctx.textAlign = 'right';
+      ctx.fillText(`${Math.floor(b.value)}`, x + w, y);
+
+      const top = y + 12;
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+      ctx.fillRect(x - 4, top - 4, w + 8, h + 8);
+      ctx.fillStyle = ready ? `rgb(${r}, ${g}, ${bl})` : `rgba(${r}, ${g}, ${bl}, 0.4)`;
+      ctx.fillRect(x, top, w * (b.value / MAX_CHARGE), h);
+      // Notches: one attack's worth each.
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+      for (let c = b.cost; c < MAX_CHARGE; c += b.cost) ctx.fillRect(x + w * (c / MAX_CHARGE) - 2, top, 4, h);
+      if (flashing) {
+        ctx.strokeStyle = '#ff3030';
+        ctx.lineWidth = 6;
+        ctx.strokeRect(x - 4, top - 4, w + 8, h + 8);
+      }
+      y += 86;
+    }
+    ctx.restore();
   }
 
   // Thin message bar along the top, for things that aren't urgent.

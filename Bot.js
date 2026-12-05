@@ -78,14 +78,16 @@ class Bot {
 
     // --- Attack ---
     const sameLevel = Math.abs((spot.z ?? target.z) - me.z) <= STEP_HEIGHT;
-    if (me.onGround && sameLevel && dist <= SLASH_RANGE - 0.3 && game.tick >= this.nextSlashTick) {
+    const canSlash = me.slashCharge >= SLASH_CHARGE_COST;
+    const canSmash = me.smashCharge >= SMASH_CHARGE_COST;
+    if (canSlash && me.onGround && sameLevel && dist <= SLASH_RANGE - 0.3 && game.tick >= this.nextSlashTick) {
       const err = ((Math.random() * 2 - 1) * this.skill.aimError * Math.PI) / 180;
       const angle = Math.atan2(dy, dx) + err;
       this.send({ type: 'slash', x: me.x + Math.cos(angle) * dist, y: me.y + Math.sin(angle) * dist });
       this.nextSlashTick = this.randomTicks(this.skill.cooldown);
     }
     // Smash the ground when someone gets close (as the bot sees it).
-    if (me.onGround && sameLevel && dist <= SMASH_RADIUS * 0.9 && game.tick >= this.nextSmashTick) {
+    if (canSmash && me.onGround && sameLevel && dist <= SMASH_RADIUS * 0.9 && game.tick >= this.nextSmashTick) {
       this.send({ type: 'smash' });
       this.nextSmashTick = this.randomTicks(this.skill.cooldown);
     }
@@ -95,7 +97,7 @@ class Bot {
     this.nextMoveTick = game.tick + Math.round((0.4 + Math.random() * 0.4) * SIM_RATE);
 
     const ux = dx / (dist || 1), uy = dy / (dist || 1);
-    if (dist > 3 && dist <= LEAP_MAX_DISTANCE && game.tick >= this.nextSmashTick && Math.random() < 0.15) {
+    if (canSmash && dist > 3 && dist <= LEAP_MAX_DISTANCE && game.tick >= this.nextSmashTick && Math.random() < 0.15) {
       // Dive in: leap right onto them and smash where we land.
       this.send({ type: 'leap', x: spot.x, y: spot.y });
       this.send({ type: 'smash' });

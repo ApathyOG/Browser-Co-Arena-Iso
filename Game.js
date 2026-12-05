@@ -49,6 +49,7 @@ function distanceToSegment(p, a, b) {
 //   { type: 'leap',   x, y }    arc toward a point (up to LEAP_MAX_DISTANCE)
 //   { type: 'slash',  x, y }    attack toward a point; waits until landed
 //   { type: 'smash' }           hit the ground around you; waits until landed
+// Both attacks use up charge when they fire (and don't fire without enough).
 const COMMANDS = ['move', 'moveTo', 'leap', 'slash', 'smash'];
 
 // Team sizes for each match type. Any list of team sizes works.
@@ -319,10 +320,19 @@ class Game {
     return { from, to };
   }
 
+  // Attacks need charge (see MAX_CHARGE in Components.js). Without enough,
+  // the attack doesn't happen; a 'noCharge' event lets the player's screen say so.
+  spendCharge(player, kind) {
+    if (player.spendCharge(kind)) return true;
+    this.events.push({ type: 'noCharge', tick: this.tick, playerId: player.id, kind });
+    return false;
+  }
+
   // Fire a player's queued slash: enemies on the line are hit.
   emitSlash(player) {
     const aim = player.pendingSlash;
     player.pendingSlash = null;
+    if (!this.spendCharge(player, 'slash')) return;
     const { from, to } = this.slashLine(player, aim);
     this.events.push({ type: 'slash', tick: this.tick, playerId: player.id, from, to });
     this.hitEnemies(player, from.z,
@@ -333,6 +343,7 @@ class Game {
   // Fire a player's queued ground smash, centred on where they stand.
   emitSmash(player) {
     player.pendingSmash = false;
+    if (!this.spendCharge(player, 'smash')) return;
     const at = { x: player.x, y: player.y, z: player.z };
     this.events.push({ type: 'smash', tick: this.tick, playerId: player.id, at, radius: SMASH_RADIUS });
     this.hitEnemies(player, at.z,

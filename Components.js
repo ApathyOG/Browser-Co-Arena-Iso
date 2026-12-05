@@ -8,6 +8,13 @@ const LEAP_MAX_DISTANCE = 12;      // tiles
 const LEAP_BASE_HEIGHT = 1;        // arc height of a very short leap
 const LEAP_HEIGHT_PER_TILE = 0.25; // extra arc height per tile of distance
 const MAX_HEALTH = 8000;
+// Attack charges: each attack has a bar from 0 to MAX_CHARGE that refills
+// over time. An attack uses up its cost and can't fire without enough charge.
+const MAX_CHARGE = 100;
+const SLASH_CHARGE_COST = 25;
+const SLASH_RECHARGE_RATE = 10; // per second
+const SMASH_CHARGE_COST = 45;
+const SMASH_RECHARGE_RATE = 15; // per second
 
 const copyVec = (v) => (v ? { x: v.x, y: v.y } : null);
 
@@ -186,6 +193,27 @@ class CharacterComponent extends MovingComponent {
     // Hits that will apply when this character touches down
     // (a slash fired where they were going to land).
     this.pendingHits = [];
+    this.slashCharge = MAX_CHARGE;
+    this.smashCharge = MAX_CHARGE;
+  }
+
+  // Movement, plus refilling the attack charges.
+  update(dt, map) {
+    const moved = super.update(dt, map);
+    const before = this.slashCharge + this.smashCharge;
+    this.slashCharge = Math.min(MAX_CHARGE, this.slashCharge + SLASH_RECHARGE_RATE * dt);
+    this.smashCharge = Math.min(MAX_CHARGE, this.smashCharge + SMASH_RECHARGE_RATE * dt);
+    return moved || this.slashCharge + this.smashCharge !== before;
+  }
+
+  // Use up charge for an attack. Returns false (and uses nothing) if there
+  // isn't enough.
+  spendCharge(kind) {
+    const key = kind === 'slash' ? 'slashCharge' : 'smashCharge';
+    const cost = kind === 'slash' ? SLASH_CHARGE_COST : SMASH_CHARGE_COST;
+    if (this[key] < cost) return false;
+    this[key] -= cost;
+    return true;
   }
 
   toState() {
@@ -196,6 +224,8 @@ class CharacterComponent extends MovingComponent {
       health: this.health,
       knockedOut: this.knockedOut,
       pendingHits: this.pendingHits.map((h) => ({ ...h })),
+      slashCharge: this.slashCharge,
+      smashCharge: this.smashCharge,
     };
   }
 
@@ -213,6 +243,8 @@ class CharacterComponent extends MovingComponent {
     this.pendingHits = [];
     this.health = this.maxHealth;
     this.knockedOut = false;
+    this.slashCharge = MAX_CHARGE;
+    this.smashCharge = MAX_CHARGE;
   }
 
   knockOut() {
@@ -231,5 +263,7 @@ class CharacterComponent extends MovingComponent {
     this.health = s.health;
     this.knockedOut = !!s.knockedOut;
     this.pendingHits = (s.pendingHits || []).map((h) => ({ ...h }));
+    this.slashCharge = s.slashCharge ?? MAX_CHARGE;
+    this.smashCharge = s.smashCharge ?? MAX_CHARGE;
   }
 }
