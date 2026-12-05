@@ -175,11 +175,21 @@ class CharacterComponent extends MovingComponent {
     super(rest);
     this.team = team;
     this.name = name || rest.id;
-    this.health = 100;
+    this.maxHealth = 100;
+    this.health = this.maxHealth;
+    // Hits that will apply when this character touches down
+    // (a slash fired where they were going to land).
+    this.pendingHits = [];
   }
 
   toState() {
-    return { ...super.toState(), team: this.team, name: this.name, health: this.health };
+    return {
+      ...super.toState(),
+      team: this.team,
+      name: this.name,
+      health: this.health,
+      pendingHits: this.pendingHits.map((h) => ({ ...h })),
+    };
   }
 
   applyState(s) {
@@ -187,5 +197,6 @@ class CharacterComponent extends MovingComponent {
     this.team = s.team;
     this.name = s.name;
     this.health = s.health;
+    this.pendingHits = (s.pendingHits || []).map((h) => ({ ...h }));
   }
 }

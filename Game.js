@@ -13,6 +13,16 @@
 const SIM_RATE = 60;          // simulation steps per second
 const SIM_DT = 1 / SIM_RATE;  // seconds per step
 const SLASH_RANGE = 6;        // tiles; slashes stop early at walls
+const SLASH_DAMAGE = 25;
+const SLASH_HALF_WIDTH = 0.2; // tiles either side of the slash line that count as a hit
+
+// Shortest distance from point p to the segment a-b (x/y only).
+function distanceToSegment(p, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  const t = lenSq ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq)) : 0;
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
 
 // Commands a player can send. Every field is validated before use, because
 // over the network they can't be trusted.
@@ -80,6 +90,11 @@ class Game {
 
     for (const player of this.players.values()) {
       if (player.update(SIM_DT, this.map)) changed = true;
+      if (player.pendingHits.length && player.onGround) {
+        for (const hit of player.pendingHits) this.applyHit(player, hit);
+        player.pendingHits = [];
+        changed = true;
+      }
       if (player.pendingSlash && player.onGround) {
         this.emitSlash(player);
         changed = true;
@@ -147,12 +162,48 @@ class Game {
       reach += step;
     }
 
+    const from = { x: player.x, y: player.y, z };
+    const to = { x: player.x + dx * reach, y: player.y + dy * reach, z };
+    this.events.push({ type: 'slash', tick: this.tick, playerId: player.id, from, to });
+    this.resolveSlashHits(player, from, to);
+  }
+
+  // Enemies standing on the slash line are hit now. Enemies in the air are
+  // hit when they touch down, if the spot they're going to land on is on the line.
+  resolveSlashHits(attacker, from, to) {
+    for (const target of this.players.values()) {
+      if (target.team === attacker.team) continue;
+      const spot = target.onGround ? target : this.predictLanding(target);
+      if (!spot) continue;
+      if (Math.abs(spot.z - from.z) > STEP_HEIGHT) continue; // on a different level
+      if (distanceToSegment(spot, from, to) > target.radius + SLASH_HALF_WIDTH) continue;
+
+      const hit = { by: attacker.id, damage: SLASH_DAMAGE };
+      if (target.onGround) this.applyHit(target, hit);
+      else target.pendingHits.push(hit);
+    }
+  }
+
+  // Where an airborne player will land if nothing changes: run a copy of
+  // them forward through the same physics until they touch down.
+  predictLanding(player) {
+    const ghost = new CharacterComponent({ id: player.id, team: player.team, x: player.x, y: player.y });
+    ghost.applyState(player.toState());
+    for (let i = 0; i < SIM_RATE * 10 && !ghost.onGround; i++) {
+      ghost.update(SIM_DT, this.map);
+    }
+    return ghost.onGround ? { x: ghost.x, y: ghost.y, z: ghost.z } : null;
+  }
+
+  applyHit(target, hit) {
+    target.health = Math.max(0, target.health - hit.damage);
     this.events.push({
-      type: 'slash',
+      type: 'hit',
       tick: this.tick,
-      playerId: player.id,
-      from: { x: player.x, y: player.y, z },
-      to: { x: player.x + dx * reach, y: player.y + dy * reach, z },
+      targetId: target.id,
+      by: hit.by,
+      damage: hit.damage,
+      health: target.health,
     });
   }
 

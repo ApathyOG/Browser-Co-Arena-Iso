@@ -98,4 +98,8 @@ function updateHud(dt) {
   document.getElementById('fps').textContent = `${fps} fps`;
   document.getElementById('position').textContent =
     `x ${me.x.toFixed(1)}  y ${me.y.toFixed(1)}  z ${me.z.toFixed(1)}`;
+  document.getElementById('players').innerHTML = [...game.players.values()]
+    .map((p) => `<li>${p.id === localPlayerId ? '<b>' + p.name + '</b>' : p.name}`
+      + ` (team ${p.team + 1}): ${p.health}</li>`)
+    .join('');
 }

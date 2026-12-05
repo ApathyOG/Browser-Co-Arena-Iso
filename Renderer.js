@@ -9,6 +9,7 @@ class Renderer {
     const me = this.localPlayer();
     this.camera = { x: me ? me.x : 0, y: me ? me.y : 0 };
     this.effects = [];
+    this.hitFlash = new Map(); // player id -> time the flash ends
     this.dirty = true;
 
     this.colors = {
@@ -44,6 +45,9 @@ class Renderer {
       if (e.type === 'slash') {
         this.effects.push({ from: e.from, to: e.to, start: now, until: now + 300 });
         this.dirty = true;
+      } else if (e.type === 'hit') {
+        this.hitFlash.set(e.targetId, now + 150);
+        this.dirty = true;
       }
     }
   }
@@ -64,6 +68,10 @@ class Renderer {
     const before = this.effects.length;
     this.effects = this.effects.filter((e) => e.until > now);
     if (this.effects.length || before) this.dirty = true;
+    for (const [id, until] of this.hitFlash) {
+      this.dirty = true; // redraw while flashing and once more when it ends
+      if (until <= now) this.hitFlash.delete(id);
+    }
   }
 
   // Convert a mouse position to the world point on the tile surface under it.
@@ -122,6 +130,22 @@ class Renderer {
     }
 
     this.drawEffects(now);
+    for (const p of this.game.players.values()) this.drawHealthBar(p);
+  }
+
+  // Small bar floating above the character's head, drawn on top of everything.
+  drawHealthBar(p) {
+    const cam = this.camera;
+    const head = this.iso._translatePoint(new Point(p.x - cam.x, p.y - cam.y, p.z + 1.7));
+    const w = 60, h = 8, x = head.x - w / 2, y = head.y - 16;
+    const ctx = this.iso.canvas.ctx;
+    const frac = p.maxHealth ? p.health / p.maxHealth : 0;
+    ctx.save();
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+    ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
+    ctx.fillStyle = frac > 0.5 ? '#4caf50' : frac > 0.25 ? '#e0a020' : '#d03030';
+    ctx.fillRect(x, y, w * frac, h);
+    ctx.restore();
   }
 
   drawTile(x, y, toView) {
@@ -150,7 +174,9 @@ class Renderer {
       toView(p.x - r, p.y + r, groundZ + 0.01),
     ]), this.colors.shadow, false);
 
-    const color = this.teamColors[p.team % this.teamColors.length];
+    const color = this.hitFlash.has(p.id)
+      ? new Color(255, 255, 255)
+      : this.teamColors[p.team % this.teamColors.length];
     // Body parts as [x, y, z, width, depth, height] in a 1x1 cell, facing +x.
     const parts = [
       [0.5, 0.8, 0, 0.2, 0.2, 0.7],   // back leg
