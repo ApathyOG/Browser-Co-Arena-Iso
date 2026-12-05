@@ -13,6 +13,7 @@ class Renderer {
     this.effects = [];
     this.hitFlash = new Map(); // player id -> time the flash ends
     this.anims = new Map();    // player id -> animation state (view only)
+    this.offsets = new Map();  // player id -> {x, y, z} drawn away from the real spot, fading out
     this.dirty = true;
 
     this.colors = {
@@ -24,6 +25,7 @@ class Renderer {
       base: new Color(120, 120, 120),
       shadow: new Color(0, 0, 0, 0.25),
       slash: '#000000',
+      windup: '#c02020',
     };
     this.partColors = {
       steel: new Color(165, 172, 184),
@@ -92,10 +94,35 @@ class Renderer {
       this.dirty = true; // redraw while flashing and once more when it ends
       if (until <= now) this.hitFlash.delete(id);
     }
+    const fade = Math.exp(-dt * 12); // corrections mostly gone in ~0.2 s
+    for (const [id, o] of this.offsets) {
+      o.x *= fade; o.y *= fade; o.z *= fade;
+      if (Math.hypot(o.x, o.y, o.z) < 0.002) this.offsets.delete(id);
+      this.dirty = true;
+    }
     this.updateAnimations(dt, now);
     if (this.game.roundOverTick !== null || this.roundStartBanner || this.game.phase !== 'match') {
       this.dirty = true; // banners with countdowns
     }
+  }
+
+  // A network correction moved a character by (-dx, -dy, -dz): keep drawing it
+  // where it was and glide to the new spot. Pass null to snap instead.
+  nudge(id, dx, dy, dz) {
+    if (dx === null) {
+      this.offsets.delete(id);
+      return;
+    }
+    const o = this.offsets.get(id) || { x: 0, y: 0, z: 0 };
+    o.x += dx; o.y += dy; o.z += dz;
+    this.offsets.set(id, o);
+  }
+
+  // The character as drawn: its real state, shifted by any correction still fading.
+  displayed(p) {
+    const o = this.offsets.get(p.id);
+    if (!o) return p;
+    return Object.assign(Object.create(p), { x: p.x + o.x, y: p.y + o.y, z: p.z + o.z });
   }
 
   teamName(team) {
@@ -113,7 +140,7 @@ class Renderer {
   // right for remote players too: no extra data needs to be sent.
   updateAnimations(dt, now) {
     const STRIDE = 0.9;          // tiles per full walk cycle
-    const ATTACK_MS = 300;
+    const STRIKE_MS = 200;       // the swing after the wind-up
     for (const p of this.game.players.values()) {
       const a = this.animFor(p.id);
       const moved = a.lastX === null ? 0 : Math.hypot(p.x - a.lastX, p.y - a.lastY);
@@ -127,8 +154,14 @@ class Renderer {
       if (a.walkAmount < 0.01) a.walkAmount = 0;
       if (a.walkAmount > 0) this.dirty = true;
 
-      if (a.attackStart !== null) {
-        a.attackT = (now - a.attackStart) / ATTACK_MS;
+      // Raising the sword follows the wind-up in the game state; the swing
+      // itself starts when the slash event arrives.
+      if (p.slashWindup) {
+        a.attackStart = null;
+        a.attackT = ATTACK_WINDUP * (1 - p.slashWindup.ticks / SLASH_WINDUP_TICKS);
+        this.dirty = true;
+      } else if (a.attackStart !== null) {
+        a.attackT = ATTACK_WINDUP + (1 - ATTACK_WINDUP) * (now - a.attackStart) / STRIKE_MS;
         if (a.attackT >= 1) a.attackStart = a.attackT = null;
         this.dirty = true;
       } else {
@@ -177,8 +210,9 @@ class Renderer {
 
     // Painter's algorithm: draw tiles back to front by diagonal (x + y), and
     // draw each character right after the diagonal it stands on.
+    const shown = [...this.game.players.values()].map((p) => this.displayed(p));
     const byDiag = new Map();
-    for (const p of this.game.players.values()) {
+    for (const p of shown) {
       const diag = clamp(Math.floor(p.x) + Math.floor(p.y), 0, sizeX + sizeY - 2);
       if (!byDiag.has(diag)) byDiag.set(diag, []);
       byDiag.get(diag).push(p);
@@ -193,7 +227,7 @@ class Renderer {
     }
 
     this.drawEffects(now);
-    for (const p of this.game.players.values()) this.drawHealthBar(p);
+    for (const p of shown) this.drawHealthBar(p);
     this.drawRoundBanner(now);
   }
 
@@ -351,6 +385,27 @@ class Renderer {
   drawEffects(now) {
     const ctx = this.iso.canvas.ctx;
     const cam = this.camera;
+    // Wind-up warnings: where each slash about to fire will go (from the real
+    // position, which is where it will really fire). They darken as the
+    // moment gets closer.
+    for (const p of this.game.players.values()) {
+      if (!p.slashWindup || p.knockedOut) continue;
+      const { from, to } = this.game.slashLine(p, p.slashWindup);
+      const a = this.iso._translatePoint(new Point(from.x - cam.x, from.y - cam.y, from.z));
+      const b = this.iso._translatePoint(new Point(to.x - cam.x, to.y - cam.y, to.z));
+      const progress = 1 - p.slashWindup.ticks / SLASH_WINDUP_TICKS;
+      ctx.save();
+      ctx.globalAlpha = 0.25 + 0.5 * progress;
+      ctx.strokeStyle = this.colors.windup;
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      ctx.setLineDash([14, 12]);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.restore();
+    }
     for (const e of this.effects) {
       const a = this.iso._translatePoint(new Point(e.from.x - cam.x, e.from.y - cam.y, e.from.z));
       const b = this.iso._translatePoint(new Point(e.to.x - cam.x, e.to.y - cam.y, e.to.z));

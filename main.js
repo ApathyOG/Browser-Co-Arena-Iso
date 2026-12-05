@@ -11,6 +11,19 @@
 //   ?ai=easy|normal|hard or ?ai=off for the bots.
 
 const MAX_FRAME_TIME = 0.25; // seconds of simulation to catch up after a stall
+const MAX_ONLINE_FRAME_TIME = 2;
+const MAX_REPLAY_STEPS = 2 * SIM_RATE; // give up predicting past this much lag (2 s)
+const MAX_SMOOTHED_ERROR = 1.5; // tiles; bigger corrections (respawns) snap instead
+
+// Online lag handling ("client-side prediction with server reconciliation"):
+// your own commands take effect here at once, and also go to the server
+// numbered, with the step they were applied in. Server updates are a little
+// old when they arrive, so after loading one, your character is rewound to it
+// and the commands the server hasn't seen yet are replayed on top. Small
+// differences are then smoothed out on screen instead of snapping.
+let clientStep = 0;   // simulation steps run here so far
+let commandSeq = 0;   // number of the last command sent
+let unacked = [];     // [{ seq, step, cmd }] sent but not yet applied by the server
 
 let game;
 let renderer;
@@ -90,10 +103,53 @@ function startOnline(params) {
 
 function onServerMessage(msg) {
   if (msg.t !== 'state') return;
-  // The server's state is the truth: replace ours, then show its events.
+  const before = new Map([...game.players.values()].map((p) => [p.id, { x: p.x, y: p.y, z: p.z }]));
+
+  // The server's state is the truth: replace ours, redo what it hasn't seen
+  // of our own commands, then show its events.
+  const mine = game.players.get(localPlayerId);
+  const predicted = mine && mine.toState();
   game.loadSnapshot(msg.snap);
+  const ack = msg.acks && msg.acks[localPlayerId];
+  if (ack) {
+    reconcile(ack, msg.snap.tick);
+  } else if (predicted && unacked.length) {
+    // The server hasn't seen any of our commands yet, so there's nothing to
+    // line up with: keep our own movement (health etc. still come from it).
+    MovingComponent.prototype.applyState.call(game.players.get(localPlayerId), predicted);
+  }
   renderer.addEvents(msg.events, performance.now());
+
+  // Hide small corrections: draw characters where they were and let the
+  // difference fade out over the next frames.
+  for (const p of game.players.values()) {
+    const was = before.get(p.id);
+    if (!was) continue;
+    const dx = was.x - p.x, dy = was.y - p.y, dz = was.z - p.z;
+    if (Math.hypot(dx, dy, dz) < MAX_SMOOTHED_ERROR) renderer.nudge(p.id, dx, dy, dz);
+    else renderer.nudge(p.id, null);
+  }
   renderer.dirty = true;
+}
+
+// ack: { seq, offset } from the server for our player.
+function reconcile(ack, snapTick) {
+  const me = game.players.get(localPlayerId);
+  if (!me) return;
+  unacked = unacked.filter((c) => c.seq > ack.seq);
+
+  // The snapshot is the state after the server's step `snapTick`, which
+  // matches our step `snapTick - offset`. Run our character from there to now.
+  const from = snapTick - ack.offset;
+  if (from > clientStep || clientStep - from > MAX_REPLAY_STEPS) return;
+  let i = 0;
+  for (let s = from; s < clientStep; s++) {
+    // (A command from before `from` the server hasn't applied yet is late:
+    // it goes in first.)
+    while (i < unacked.length && unacked[i].step <= s) game.applyCommand(me, unacked[i++].cmd);
+    me.update(SIM_DT, game.map);
+    game.updateSlash(me);
+  }
 }
 
 function begin() {
@@ -107,7 +163,9 @@ function begin() {
 }
 
 function gameLoop(nowMs) {
-  const frameDt = Math.min((nowMs - lastFrameMs) / 1000, MAX_FRAME_TIME);
+  // Online, keep up with real time through longer stalls (e.g. a background
+  // tab), so our step count stays in line with the server's.
+  const frameDt = Math.min((nowMs - lastFrameMs) / 1000, socket ? MAX_ONLINE_FRAME_TIME : MAX_FRAME_TIME);
   lastFrameMs = nowMs;
 
   sendLocalCommands();
@@ -118,6 +176,7 @@ function gameLoop(nowMs) {
   while (accumulator >= SIM_DT) {
     for (const bot of bots) bot.think();
     if (game.step()) renderer.dirty = true;
+    clientStep++;
     accumulator -= SIM_DT;
   }
 
@@ -134,7 +193,10 @@ function gameLoop(nowMs) {
 // server, and is also applied locally so your own movement feels instant.
 function sendCommand(command) {
   if (socket && socket.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify({ t: 'cmd', cmd: command }));
+    // Queued now, so it's applied in step number `clientStep`.
+    const entry = { seq: ++commandSeq, step: clientStep, cmd: command };
+    unacked.push(entry);
+    socket.send(JSON.stringify({ t: 'cmd', cmd: command, seq: entry.seq, step: entry.step }));
   }
   game.queueCommand(localPlayerId, command);
 }

@@ -27,6 +27,13 @@ class MovingComponent {
     this.airVelocity = null; // horizontal velocity during a leap
     this.facing = { x: 1, y: 0 };
     this.pendingSlash = null; // aim point {x, y} of a slash waiting for landing
+    // A slash being wound up: { x, y, ticks } with the aim point and the steps
+    // left until it fires. The character is rooted to the spot meanwhile.
+    this.slashWindup = null;
+  }
+
+  get rooted() {
+    return this.slashWindup !== null;
   }
 
   // Aim a slash at a point. It fires once the character is on the ground;
@@ -45,7 +52,7 @@ class MovingComponent {
   }
 
   jump() {
-    if (!this.onGround) return;
+    if (!this.onGround || this.rooted) return;
     this.vz = JUMP_SPEED;
     this.onGround = false;
   }
@@ -53,7 +60,7 @@ class MovingComponent {
   // Leap in an arc toward a point. Farther leaps go higher and take longer;
   // anything beyond LEAP_MAX_DISTANCE lands at max range in that direction.
   leapTo(x, y, map) {
-    if (!this.onGround) return;
+    if (!this.onGround || this.rooted) return;
     let dx = x - this.x, dy = y - this.y;
     let dist = Math.hypot(dx, dy);
     if (dist > LEAP_MAX_DISTANCE) {
@@ -83,7 +90,9 @@ class MovingComponent {
     const before = `${this.x},${this.y},${this.z},${this.facing.x},${this.facing.y}`;
 
     let vx = 0, vy = 0;
-    if (this.airVelocity) {
+    if (this.rooted) {
+      // Winding up a slash: stand still (held keys and click targets wait).
+    } else if (this.airVelocity) {
       vx = this.airVelocity.x;
       vy = this.airVelocity.y;
     } else if (this.inputDir) {
@@ -155,6 +164,7 @@ class MovingComponent {
       airVelocity: copyVec(this.airVelocity),
       facing: copyVec(this.facing),
       pendingSlash: copyVec(this.pendingSlash),
+      slashWindup: this.slashWindup && { ...this.slashWindup },
     };
   }
 
@@ -166,6 +176,7 @@ class MovingComponent {
     this.airVelocity = copyVec(s.airVelocity);
     this.facing = copyVec(s.facing);
     this.pendingSlash = copyVec(s.pendingSlash);
+    this.slashWindup = s.slashWindup ? { ...s.slashWindup } : null;
   }
 }
 
@@ -204,6 +215,7 @@ class CharacterComponent extends MovingComponent {
     this.airVelocity = null;
     this.facing = facing;
     this.pendingSlash = null;
+    this.slashWindup = null;
     this.pendingHits = [];
     this.health = this.maxHealth;
     this.knockedOut = false;
@@ -214,6 +226,7 @@ class CharacterComponent extends MovingComponent {
     this.inputDir = null;
     this.target = null;
     this.pendingSlash = null;
+    this.slashWindup = null;
     this.pendingHits = [];
   }
 

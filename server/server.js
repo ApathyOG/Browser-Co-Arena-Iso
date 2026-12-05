@@ -12,6 +12,14 @@
 //   PORT  default 8124
 //   HOST  default 127.0.0.1 (this computer only). Use 0.0.0.0 to let other
 //         machines on your network join.
+//   LAG_MS  for testing: pretend every message takes this long to arrive
+//           (each way), to see how the game plays over a slow connection.
+//
+// Lag handling: each command a client sends carries a sequence number and the
+// client's own step count. The server replies (in every state message) with
+// the last sequence number it has applied for each player and how far its step
+// count is ahead of that player's. The client uses that to rewind its own
+// character to the server's state and replay what the server hasn't seen yet.
 
 const http = require('http');
 const fs = require('fs');
@@ -24,6 +32,10 @@ const HOST = process.env.HOST || '127.0.0.1';
 const ROOT = path.resolve(__dirname, '..');
 const SNAPSHOT_EVERY = 3;  // simulation steps between snapshots (60 Hz / 3 = 20 per second)
 const MAX_NAME = 16;
+const LAG_MS = Math.max(0, Number(process.env.LAG_MS) || 0);
+
+// Run fn after the fake network delay (or now when there is none).
+const delayed = (fn) => (LAG_MS ? setTimeout(fn, LAG_MS) : fn());
 
 // ---------------------------------------------------------------------------
 // Load the shared game code. The files are plain browser scripts, so run them
@@ -49,6 +61,7 @@ class Lobby {
     this.game.allJoined = false;
     this.clients = new Map(); // playerId -> connection
     this.bots = new Map();    // playerId -> Bot
+    this.acks = {};           // playerId -> { seq, offset } (see the top of this file)
     for (const id of this.game.players.keys()) this.bots.set(id, new sim.Bot(this.game, id));
 
     this.lastTime = performance.now();
@@ -81,6 +94,7 @@ class Lobby {
   // A bot takes over when someone leaves.
   leave(playerId) {
     if (!this.clients.delete(playerId)) return;
+    delete this.acks[playerId];
     const player = this.game.players.get(playerId);
     player.name = playerId;
     player.setInputDirection(0, 0);
@@ -95,8 +109,15 @@ class Lobby {
     this.game.allJoined = this.clients.size === this.game.players.size;
   }
 
-  command(playerId, cmd) {
-    if (this.clients.has(playerId)) this.game.queueCommand(playerId, cmd);
+  // seq: the client's command number; step: the client step it applied it in.
+  // Queued commands are applied in the step numbered game.tick, so the
+  // difference is how far the server's step count is ahead of this client's.
+  command(playerId, cmd, seq, step) {
+    if (!this.clients.has(playerId)) return;
+    this.game.queueCommand(playerId, cmd);
+    if (Number.isSafeInteger(seq) && Number.isSafeInteger(step)) {
+      this.acks[playerId] = { seq, offset: this.game.tick - step };
+    }
   }
 
   tick() {
@@ -111,7 +132,7 @@ class Lobby {
       this.outbox.push(...this.game.drainEvents());
       if (++this.stepsSinceSnapshot >= SNAPSHOT_EVERY) {
         this.stepsSinceSnapshot = 0;
-        this.broadcast({ t: 'state', snap: this.game.snapshot(), events: this.outbox });
+        this.broadcast({ t: 'state', snap: this.game.snapshot(), events: this.outbox, acks: this.acks });
         this.outbox = [];
       }
     }
@@ -119,7 +140,7 @@ class Lobby {
 
   broadcast(msg) {
     const data = JSON.stringify(msg);
-    for (const conn of this.clients.values()) conn.send(data);
+    for (const conn of this.clients.values()) delayed(() => conn.send(data));
   }
 
   close() {
@@ -136,7 +157,9 @@ function handleConnection(conn) {
   let lobby = null;
   let playerId = null;
 
-  conn.on('message', (text) => {
+  const send = (msg) => delayed(() => conn.send(JSON.stringify(msg)));
+
+  conn.on('message', (text) => delayed(() => {
     let msg;
     try { msg = JSON.parse(text); } catch { return; }
     if (!msg || typeof msg !== 'object') return;
@@ -148,23 +171,21 @@ function handleConnection(conn) {
       lobbies.set(lobbyName, lobby);
       playerId = lobby.join(conn, name);
       if (!playerId) {
-        conn.send(JSON.stringify({ t: 'full', lobby: lobbyName }));
+        send({ t: 'full', lobby: lobbyName });
         lobby = null;
-        conn.close();
+        delayed(() => conn.close());
         return;
       }
-      conn.send(JSON.stringify({
-        t: 'welcome', playerId, lobby: lobbyName, mode: lobby.mode, snap: lobby.game.snapshot(),
-      }));
+      send({ t: 'welcome', playerId, lobby: lobbyName, mode: lobby.mode, snap: lobby.game.snapshot() });
     } else if (msg.t === 'cmd' && lobby) {
-      lobby.command(playerId, msg.cmd);
+      lobby.command(playerId, msg.cmd, msg.seq, msg.step);
     }
-  });
+  }));
 
-  conn.on('close', () => {
+  conn.on('close', () => delayed(() => {
     if (lobby) lobby.leave(playerId);
     lobby = null;
-  });
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -210,5 +231,6 @@ server.on('upgrade', (req, socket) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`Isometric Arena server on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+  console.log(`Isometric Arena server on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}` +
+    (LAG_MS ? ` (pretending messages take ${LAG_MS} ms each way)` : ''));
 });
