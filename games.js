@@ -68,6 +68,7 @@ var charCurrentY = 0;
 var charCurrentZ = 0;
 var lastClickX = 1080;
 var lastClickY = 1440;
+var badCoords = {}
 //----Character vars-----------------------------------/\
 //-----------------------------------------------------
 //-------------------------------GAME AREA---------------------------------------------\/
@@ -89,7 +90,7 @@ function startGame() {
     makeGrid(20, 20, 0, new Color(111, 111, 111, 1), background, -4);
     background.add(Shape.Prism(new Point (charX, charY, charZ -6.25),18,18,0.25),new Color(170, 170, 170));
     makeGrid(18.25, 18.25, 0, new Color(111, 111, 111, 1), background, -3.5);
-   
+    makeCell(4, 4, 1, new Color(40, 90, 150), background, true, -10);
     background.add(Shape.Prism(new Point(0, 0, charZ), 1, 1, 0), shadowColor, false);
   }
   backgroundObjects['walls'] = function () {
@@ -146,9 +147,12 @@ function update(delta) {
 
   if (charLastX !== charCurrentX) {
     if (charLastX < charCurrentX) {
-      if ((charLastX + speed * delta) < charCurrentX) {
-        charX += speed * delta;
+      if ((charLastX + speed * delta) < charCurrentX ) {
+        if(isValidXMove(charX + speed * delta)){
+          charX += speed * delta;
         charLastX = charX;
+        }
+        
       } else {
         charX = charCurrentX;
         charLastX = charCurrentX;
@@ -157,8 +161,11 @@ function update(delta) {
     }
     if (charLastX > charCurrentX) {
       if ((charLastX - speed * delta) > charCurrentX) {
-        charX -= speed * delta;
-        charLastX = charX;
+        if(isValidXMove(charX - speed * delta)){
+           charX -= speed * delta;
+          charLastX = charX;
+        }
+       
       } else {
         charX = charCurrentX;
         charLastX = charCurrentX;
@@ -170,8 +177,11 @@ function update(delta) {
   if (charLastY !== charCurrentY) {
     if (charLastY < charCurrentY) {
       if ((charLastY + speed * delta) < charCurrentY) {
-        charY += speed * delta;
+       
+        if(isValidYMove(charY + speed * delta)){
+           charY += speed * delta;
         charLastY = charY;
+        }
       } else {
         charY = charCurrentY;
         charLastY = charCurrentY;
@@ -180,8 +190,11 @@ function update(delta) {
     }
     if (charLastY > charCurrentY) {
       if ((charLastY - speed * delta) > charCurrentY) {
-        charY -= speed * delta;
+        if(isValidYMove(charY - speed * delta)){
+          charY -= speed * delta;
         charLastY = charY;
+        }
+        
       } else {
         charY = charCurrentY;
         charLastY = charCurrentY;
@@ -257,8 +270,17 @@ function handleWorldRightClick(event) {
 
   return false; //keeps context menu from popping up
 }
-function isValidMove() {
-
+function isValidXMove(x) {
+  if ((x < 20 && x > 15) || ( y < 20 && y > 15) ){
+    return false;
+  }
+  return true;
+}
+function isValidYMove(y){
+  if(( y < 20 && y > 15) || (x < 20 && x > 15) ){
+    return false;
+  }
+  return true;
 }
 
 function handleWorldClick(event) {
@@ -562,12 +584,12 @@ function component(width, height, depth, x, y, z, color, type) {
   this.moveAngle = 0;
   this.lastX = STARTX;
   this.lastY = STARTY;
+  this.spriteX = x;
+  this.spriteY = x;
+  this.spriteZ = z;
   this.x = x;
   this.y = y;
-  this.targetX = null;
-  this.targetY = null;
-  this.destinationX = null;
-  this.destinationY = null;
+  this.z = z;
   this.update = function () {
     if (type == "image") {
       ctx.drawImage(this.image,
@@ -575,14 +597,7 @@ function component(width, height, depth, x, y, z, color, type) {
         this.y,
         this.width, this.height);
     } else {
-      ctx = world.context;
-      ctx.clearRect(this.width / -2, this.height / -2, this.width, this.height);
-      ctx.save();
-      ctx.translate(this.x, this.y);
-      ctx.rotate(this.angle);
-      ctx.fillStyle = color;
-      ctx.fillRect(this.width / -2, this.height / -2, this.width, this.height);
-      ctx.restore();
+
     }
   }
   this.move = function () {
@@ -590,19 +605,8 @@ function component(width, height, depth, x, y, z, color, type) {
     this.y -= this.speed;
   }
   this.attack = function () {
-    ctx = world.context;
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(this.x, this.y);
-    ctx.lineTo(this.targetX, this.targetY);
-    ctx.stroke();
-    ctx.restore();
-  }
-  this.setTarget = function (xx, yy) {
-    this.targetX = xx;
-    this.targetY = yy;
-    console.log(`target is at x:${x}  y:${y}`);
-  }
+
+  }  
   this.clearTarget = function () {
     this.targetX = null;
     this.targety = null;
