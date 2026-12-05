@@ -79,7 +79,7 @@ function sendLocalCommands() {
     const spot = renderer.screenToWorld(click.clientX, click.clientY);
     if (!spot) continue;
     if (click.button === 'right') {
-      sendCommand({ type: 'slash', x: spot.x, y: spot.y, z: spot.z });
+      sendCommand({ type: 'slash', x: spot.x, y: spot.y });
     } else if (click.ctrl) {
       sendCommand({ type: 'leap', x: spot.x, y: spot.y });
     } else {

@@ -12,6 +12,7 @@
 
 const SIM_RATE = 60;          // simulation steps per second
 const SIM_DT = 1 / SIM_RATE;  // seconds per step
+const SLASH_RANGE = 6;        // tiles; slashes stop early at walls
 
 // Commands a player can send. Every field is validated before use, because
 // over the network they can't be trusted.
@@ -19,7 +20,7 @@ const SIM_DT = 1 / SIM_RATE;  // seconds per step
 //   { type: 'moveTo', x, y }    walk to a point
 //   { type: 'leap',   x, y }    arc toward a point (up to LEAP_MAX_DISTANCE)
 //   { type: 'jump' }
-//   { type: 'slash',  x, y, z } attack toward a point
+//   { type: 'slash',  x, y }    attack toward a point; waits until landed
 const COMMANDS = ['move', 'moveTo', 'leap', 'jump', 'slash'];
 
 // Team sizes for each match type. Any list of team sizes works.
@@ -79,6 +80,10 @@ class Game {
 
     for (const player of this.players.values()) {
       if (player.update(SIM_DT, this.map)) changed = true;
+      if (player.pendingSlash && player.onGround) {
+        this.emitSlash(player);
+        changed = true;
+      }
     }
     this.tick++;
     return changed;
@@ -108,20 +113,47 @@ class Game {
       case 'jump':
         player.jump();
         return false;
-      case 'slash': {
+      case 'slash':
         if (x === null || y === null) return false;
-        const z = num(cmd.z) ?? 0;
-        this.events.push({
-          type: 'slash',
-          tick: this.tick,
-          playerId: player.id,
-          from: { x: player.x, y: player.y, z: player.z + 0.8 },
-          to: { x, y, z },
-        });
-        return true;
-      }
+        player.queueSlash(x, y);
+        return false; // fires in step() once the player is on the ground
     }
     return false;
+  }
+
+  // Fire a player's queued slash: from the ground under the character's
+  // center toward the aim point, up to SLASH_RANGE tiles, stopping at the
+  // first tile too tall to walk onto.
+  emitSlash(player) {
+    const aim = player.pendingSlash;
+    player.pendingSlash = null;
+
+    let dx = aim.x - player.x, dy = aim.y - player.y;
+    let len = Math.hypot(dx, dy);
+    if (len < 0.01) { // aimed at your own feet: slash the way you're facing
+      dx = player.facing.x; dy = player.facing.y; len = 1;
+    }
+    dx /= len; dy /= len;
+
+    const z = player.z;
+    const step = 0.05;
+    let reach = 0;
+    while (reach + step <= SLASH_RANGE) {
+      const h = this.map.heightAt(
+        Math.floor(player.x + dx * (reach + step)),
+        Math.floor(player.y + dy * (reach + step))
+      );
+      if (h > z + STEP_HEIGHT) break;
+      reach += step;
+    }
+
+    this.events.push({
+      type: 'slash',
+      tick: this.tick,
+      playerId: player.id,
+      from: { x: player.x, y: player.y, z },
+      to: { x: player.x + dx * reach, y: player.y + dy * reach, z },
+    });
   }
 
   // Hand over the events since the last call (for effects, sounds, network).

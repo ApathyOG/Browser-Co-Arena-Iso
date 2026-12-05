@@ -26,6 +26,13 @@ class MovingComponent {
     this.target = null;      // click-to-move destination {x, y}
     this.airVelocity = null; // horizontal velocity during a leap
     this.facing = { x: 1, y: 0 };
+    this.pendingSlash = null; // aim point {x, y} of a slash waiting for landing
+  }
+
+  // Aim a slash at a point. It fires once the character is on the ground;
+  // clicking again before then re-aims it.
+  queueSlash(x, y) {
+    this.pendingSlash = { x, y };
   }
 
   setInputDirection(x, y) {
@@ -147,6 +154,7 @@ class MovingComponent {
       target: copyVec(this.target),
       airVelocity: copyVec(this.airVelocity),
       facing: copyVec(this.facing),
+      pendingSlash: copyVec(this.pendingSlash),
     };
   }
 
@@ -157,6 +165,7 @@ class MovingComponent {
     this.target = copyVec(s.target);
     this.airVelocity = copyVec(s.airVelocity);
     this.facing = copyVec(s.facing);
+    this.pendingSlash = copyVec(s.pendingSlash);
   }
 }
 
