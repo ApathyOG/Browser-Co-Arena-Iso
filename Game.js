@@ -17,6 +17,11 @@ const SLASH_RANGE = 6;        // tiles; slashes stop early at walls
 // (MAX_HEALTH) it takes at least 4 hits to knock someone out.
 const SLASH_DAMAGE_MIN = 1000;
 const SLASH_DAMAGE_MAX = 2000;
+// Ground smash: hits every enemy within SMASH_RADIUS tiles of where you
+// stand (or land), each for a random amount in this range.
+const SMASH_RADIUS = 1.75;
+const SMASH_DAMAGE_MIN = 300;
+const SMASH_DAMAGE_MAX = 1000;
 const SLASH_HALF_WIDTH = 0.2; // tiles either side of the slash line that count as a hit
 const ROUND_RESET_SECONDS = 3; // pause after a round is won before everyone respawns
 const COUNTDOWN_SECONDS = 10;  // once everyone has joined, before round 1
@@ -42,9 +47,9 @@ function distanceToSegment(p, a, b) {
 //   { type: 'move',   x, y }    held direction; (0, 0) stops
 //   { type: 'moveTo', x, y }    walk to a point
 //   { type: 'leap',   x, y }    arc toward a point (up to LEAP_MAX_DISTANCE)
-//   { type: 'jump' }
 //   { type: 'slash',  x, y }    attack toward a point; waits until landed
-const COMMANDS = ['move', 'moveTo', 'leap', 'jump', 'slash'];
+//   { type: 'smash' }           hit the ground around you; waits until landed
+const COMMANDS = ['move', 'moveTo', 'leap', 'slash', 'smash'];
 
 // Team sizes for each match type. Any list of team sizes works.
 const MATCH_MODES = {
@@ -238,6 +243,10 @@ class Game {
         this.emitSlash(player);
         changed = true;
       }
+      if (player.pendingSmash && player.onGround) {
+        this.emitSmash(player);
+        changed = true;
+      }
     }
 
     if (this.authoritative) {
@@ -271,9 +280,9 @@ class Game {
         if (x === null || y === null) return false;
         player.leapTo(x, y, this.map);
         return false;
-      case 'jump':
-        player.jump();
-        return false;
+      case 'smash':
+        player.queueSmash();
+        return false; // fires in step() once the player is on the ground
       case 'slash':
         if (x === null || y === null) return false;
         player.queueSlash(x, y);
@@ -310,26 +319,40 @@ class Game {
     return { from, to };
   }
 
-  // Fire a player's queued slash.
+  // Fire a player's queued slash: enemies on the line are hit.
   emitSlash(player) {
     const aim = player.pendingSlash;
     player.pendingSlash = null;
     const { from, to } = this.slashLine(player, aim);
     this.events.push({ type: 'slash', tick: this.tick, playerId: player.id, from, to });
-    this.resolveSlashHits(player, from, to);
+    this.hitEnemies(player, from.z,
+      (spot, target) => distanceToSegment(spot, from, to) <= target.radius + SLASH_HALF_WIDTH,
+      SLASH_DAMAGE_MIN, SLASH_DAMAGE_MAX);
   }
 
-  // Enemies standing on the slash line are hit now. Enemies in the air are
-  // hit when they touch down, if the spot they're going to land on is on the line.
-  resolveSlashHits(attacker, from, to) {
+  // Fire a player's queued ground smash, centred on where they stand.
+  emitSmash(player) {
+    player.pendingSmash = false;
+    const at = { x: player.x, y: player.y, z: player.z };
+    this.events.push({ type: 'smash', tick: this.tick, playerId: player.id, at, radius: SMASH_RADIUS });
+    this.hitEnemies(player, at.z,
+      (spot, target) => Math.hypot(spot.x - at.x, spot.y - at.y) <= SMASH_RADIUS + target.radius,
+      SMASH_DAMAGE_MIN, SMASH_DAMAGE_MAX);
+  }
+
+  // Hit every enemy for which inArea(spot, target) is true, each for a random
+  // amount from min to max. Enemies standing there are hit now. Enemies in
+  // the air are hit when they touch down, if the spot they're going to land
+  // on is in the area. Only enemies on about the same level (z) count.
+  hitEnemies(attacker, z, inArea, min, max) {
     for (const target of this.players.values()) {
       if (target.team === attacker.team || target.knockedOut) continue;
       const spot = target.onGround ? target : this.predictLanding(target);
       if (!spot) continue;
-      if (Math.abs(spot.z - from.z) > STEP_HEIGHT) continue; // on a different level
-      if (distanceToSegment(spot, from, to) > target.radius + SLASH_HALF_WIDTH) continue;
+      if (Math.abs(spot.z - z) > STEP_HEIGHT) continue; // on a different level
+      if (!inArea(spot, target)) continue;
 
-      const damage = SLASH_DAMAGE_MIN + Math.floor(this.random() * (SLASH_DAMAGE_MAX - SLASH_DAMAGE_MIN + 1));
+      const damage = min + Math.floor(this.random() * (max - min + 1));
       const hit = { by: attacker.id, damage };
       if (target.onGround) this.applyHit(target, hit);
       else target.pendingHits.push(hit);

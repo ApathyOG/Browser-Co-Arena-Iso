@@ -1,15 +1,15 @@
 // Keyboard and mouse state. Keys are tracked while held (no throttling),
-// one-shot actions (jump, clicks) are queued until the game consumes them.
+// one-shot actions (smash, clicks) are queued until the game consumes them.
 class Input {
   constructor(clickTarget) {
     this.keys = new Set();
-    this.jumpQueued = false;
+    this.smashQueued = false;
     this.clicks = [];
 
     window.addEventListener('keydown', (e) => {
       const k = e.key.toLowerCase();
       if ('wasd '.includes(k)) e.preventDefault();
-      if (k === ' ' && !e.repeat) this.jumpQueued = true;
+      if (k === ' ' && !e.repeat) this.smashQueued = true;
       this.keys.add(k);
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
@@ -47,10 +47,10 @@ class Input {
     return { x: dx / len, y: dy / len };
   }
 
-  consumeJump() {
-    const j = this.jumpQueued;
-    this.jumpQueued = false;
-    return j;
+  consumeSmash() {
+    const s = this.smashQueued;
+    this.smashQueued = false;
+    return s;
   }
 
   consumeClicks() {

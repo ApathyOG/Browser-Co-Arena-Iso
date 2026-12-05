@@ -55,18 +55,21 @@ class Renderer {
 
   // Turn simulation events into visual effects.
   addEvents(events, now) {
-    const slashes = new Map(); // attacker id -> their slash effect from this batch
+    const attacks = new Map(); // attacker id -> their latest attack effect in this batch
     for (const e of events) {
-      if (e.type === 'slash') {
-        const effect = new SlashEffect(e.from, e.to, now);
+      if (e.type === 'slash' || e.type === 'smash') {
+        const effect = e.type === 'slash'
+          ? new SlashEffect(e.from, e.to, now)
+          : new SmashEffect(e.at, e.radius, now);
         this.effects.push(effect);
-        slashes.set(e.playerId, effect);
+        attacks.set(e.playerId, effect);
         this.animFor(e.playerId).attackStart = now;
+        if (e.type === 'smash') this.shakeFrom(e.at, now);
         this.dirty = true;
       } else if (e.type === 'hit') {
-        // Show the hit when the flying blade gets to the target (a fraction
-        // of a second), not the instant the slash was thrown.
-        const effect = slashes.get(e.by);
+        // Show the hit when the flying blade or the shockwave gets to the
+        // target (a fraction of a second), not the instant of the attack.
+        const effect = attacks.get(e.by);
         const target = this.game.players.get(e.targetId);
         const at = effect && target ? effect.arrivalTime(target) : now;
         this.pendingHitEffects.push({ at, event: e });
@@ -104,6 +107,7 @@ class Renderer {
       this.addDamageNumber(event, now);
       return false;
     });
+    if (this.shake) this.dirty = true;
     const before = this.effects.length + this.damageNumbers.length;
     this.effects = this.effects.filter((e) => e.until > now);
     this.damageNumbers = this.damageNumbers.filter((n) => n.until > now);
@@ -121,6 +125,15 @@ class Renderer {
     this.updateAnimations(dt, now);
     if (this.game.roundOverTick !== null || this.roundStartBanner || this.game.phase !== 'match') {
       this.dirty = true; // banners with countdowns
+    }
+  }
+
+  // Shake the view for a smash, harder the closer it is to the camera.
+  shakeFrom(at, now) {
+    const d = Math.hypot(at.x - this.camera.x, at.y - this.camera.y);
+    const power = 14 * Math.max(0, 1 - d / 10);
+    if (power > 1 && (!this.shake || power > this.shake.power)) {
+      this.shake = { power, start: now, until: now + 220 };
     }
   }
 
@@ -268,6 +281,18 @@ class Renderer {
     const cam = this.camera;
     const toView = (x, y, z) => new Point(x - cam.x, y - cam.y, z);
     iso.canvas.clear();
+    // Screen shake: nudge the whole scene (not the banners) a few pixels.
+    const ctx = iso.canvas.ctx;
+    ctx.save();
+    if (this.shake) {
+      const t = (now - this.shake.start) / (this.shake.until - this.shake.start);
+      if (t >= 1 || t < 0) {
+        this.shake = null;
+      } else {
+        const p = this.shake.power * (1 - t);
+        ctx.translate((Math.random() * 2 - 1) * p, (Math.random() * 2 - 1) * p);
+      }
+    }
 
     const { sizeX, sizeY } = this.map;
     // Slab under the whole arena for some thickness.
@@ -291,9 +316,23 @@ class Renderer {
       for (const p of byDiag.get(diag) || []) this.drawCharacter(p, toView);
     }
 
+    // Marks on the ground (smash shockwaves and cracks) go over the floor but
+    // under the characters: draw them, then draw anyone standing on them
+    // again, back to front.
+    const project = (x, y, z) => iso._translatePoint(new Point(x - cam.x, y - cam.y, z));
+    const ground = this.effects.filter((e) => e.drawGround);
+    if (ground.length) {
+      for (const e of ground) e.drawGround(ctx, project, now);
+      shown
+        .filter((p) => ground.some((e) => e.under(p)))
+        .sort((a, b) => (b.x + b.y) - (a.x + a.y))
+        .forEach((p) => this.drawCharacter(p, toView));
+    }
+
     this.drawEffects(now);
     for (const p of shown) this.drawHealthBar(p);
     this.drawDamageNumbers(now, shown);
+    ctx.restore();
     this.drawRoundBanner(now);
   }
 

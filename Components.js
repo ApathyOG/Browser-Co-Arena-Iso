@@ -2,8 +2,7 @@
 // Isomer, so the same code can run on a server or another client later.
 
 const GRAVITY = 25;     // tiles / s^2
-const JUMP_SPEED = 7;   // tiles / s, apex is about 1 tile
-const STEP_HEIGHT = 0.5; // highest ledge you can walk up without jumping
+const STEP_HEIGHT = 0.5; // highest ledge you can walk up without leaping
 // Leap tuning: the arc gets taller (and so slower) the farther you leap.
 const LEAP_MAX_DISTANCE = 12;      // tiles
 const LEAP_BASE_HEIGHT = 1;        // arc height of a very short leap
@@ -28,6 +27,7 @@ class MovingComponent {
     this.airVelocity = null; // horizontal velocity during a leap
     this.facing = { x: 1, y: 0 };
     this.pendingSlash = null; // aim point {x, y} of a slash waiting for landing
+    this.pendingSmash = false; // a ground smash waiting for landing
   }
 
   // Aim a slash at a point. It fires once the character is on the ground;
@@ -45,10 +45,9 @@ class MovingComponent {
     this.target = { x, y };
   }
 
-  jump() {
-    if (!this.onGround) return;
-    this.vz = JUMP_SPEED;
-    this.onGround = false;
+  // Smash the ground: right away if standing, or where you land if mid-leap.
+  queueSmash() {
+    this.pendingSmash = true;
   }
 
   // Leap in an arc toward a point. Farther leaps go higher and take longer;
@@ -159,6 +158,7 @@ class MovingComponent {
       airVelocity: copyVec(this.airVelocity),
       facing: copyVec(this.facing),
       pendingSlash: copyVec(this.pendingSlash),
+      pendingSmash: this.pendingSmash,
     };
   }
 
@@ -170,6 +170,7 @@ class MovingComponent {
     this.airVelocity = copyVec(s.airVelocity);
     this.facing = copyVec(s.facing);
     this.pendingSlash = copyVec(s.pendingSlash);
+    this.pendingSmash = !!s.pendingSmash;
   }
 }
 
@@ -208,6 +209,7 @@ class CharacterComponent extends MovingComponent {
     this.airVelocity = null;
     this.facing = facing;
     this.pendingSlash = null;
+    this.pendingSmash = false;
     this.pendingHits = [];
     this.health = this.maxHealth;
     this.knockedOut = false;
@@ -218,6 +220,7 @@ class CharacterComponent extends MovingComponent {
     this.inputDir = null;
     this.target = null;
     this.pendingSlash = null;
+    this.pendingSmash = false;
     this.pendingHits = [];
   }
 

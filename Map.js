@@ -2,7 +2,7 @@
 // Named TileMap so it doesn't shadow JavaScript's built-in Map.
 //
 // Wall tiles are solid all the way up: nobody can stand on them, walk into
-// them or leap over them, however high they jump. They still have a height,
+// them or leap over them, however high they leap. They still have a height,
 // which is only how tall they're drawn.
 class TileMap {
   // heights[x][y]: tile heights.
@@ -43,7 +43,7 @@ class TileMap {
     // Two-tier platform in the middle: each tier is a walkable half-step.
     fill(10, 10, 10, 10, 0.5);
     fill(12, 12, 6, 6, 1);
-    // A block you have to jump onto.
+    // A block you have to leap onto.
     fill(4, 19, 3, 3, 1);
     // Opposite corners for the two teams, room for up to 4 each.
     const spawns = [

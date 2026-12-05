@@ -4,7 +4,9 @@
 //
 // Behaviour: pick the nearest standing enemy, keep at a comfortable slashing
 // distance, leap in when far away, sidestep when crowded, and slash with
-// some aiming error and a cooldown (both set by difficulty).
+// some aiming error and a cooldown (both set by difficulty). Smash the
+// ground when someone gets close, and now and then leap onto the target
+// to smash where it lands.
 
 // aimError:  random aiming error, degrees either side
 // reaction:  seconds behind the bot "sees" where you are; moving dodges its slashes
@@ -26,6 +28,7 @@ class Bot {
     this.nextThinkTick = 0;
     this.nextSlashTick = this.randomTicks(this.skill.cooldown); // don't open instantly
     this.nextMoveTick = 0;
+    this.nextSmashTick = this.randomTicks(this.skill.cooldown);
     this.strafeSide = Math.random() < 0.5 ? 1 : -1;
     this.seen = new Map(); // player id -> recent [{tick, x, y, z}] sightings
   }
@@ -81,13 +84,23 @@ class Bot {
       this.send({ type: 'slash', x: me.x + Math.cos(angle) * dist, y: me.y + Math.sin(angle) * dist });
       this.nextSlashTick = this.randomTicks(this.skill.cooldown);
     }
+    // Smash the ground when someone gets close (as the bot sees it).
+    if (me.onGround && sameLevel && dist <= SMASH_RADIUS * 0.9 && game.tick >= this.nextSmashTick) {
+      this.send({ type: 'smash' });
+      this.nextSmashTick = this.randomTicks(this.skill.cooldown);
+    }
 
     // --- Movement (re-planned a few times a second) ---
     if (!me.onGround || game.tick < this.nextMoveTick) return;
     this.nextMoveTick = game.tick + Math.round((0.4 + Math.random() * 0.4) * SIM_RATE);
 
     const ux = dx / (dist || 1), uy = dy / (dist || 1);
-    if (dist > LEAP_MAX_DISTANCE * 0.6 && Math.random() < 0.35) {
+    if (dist > 3 && dist <= LEAP_MAX_DISTANCE && game.tick >= this.nextSmashTick && Math.random() < 0.15) {
+      // Dive in: leap right onto them and smash where we land.
+      this.send({ type: 'leap', x: spot.x, y: spot.y });
+      this.send({ type: 'smash' });
+      this.nextSmashTick = this.randomTicks(this.skill.cooldown);
+    } else if (dist > LEAP_MAX_DISTANCE * 0.6 && Math.random() < 0.35) {
       // Far away: leap in, landing at about the preferred range.
       const reach = Math.min(dist - BOT_PREFERRED_RANGE, LEAP_MAX_DISTANCE);
       this.send({ type: 'leap', x: me.x + ux * reach, y: me.y + uy * reach });

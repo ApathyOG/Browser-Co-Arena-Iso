@@ -209,7 +209,7 @@ function sendLocalCommands() {
     lastMoveKey = moveKey;
   }
 
-  if (input.consumeJump()) sendCommand({ type: 'jump' });
+  if (input.consumeSmash()) sendCommand({ type: 'smash' });
 
   for (const click of input.consumeClicks()) {
     const spot = renderer.screenToWorld(click.clientX, click.clientY);
