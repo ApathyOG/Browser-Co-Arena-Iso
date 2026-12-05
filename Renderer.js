@@ -10,6 +10,7 @@ class Renderer {
     this.camera = { x: me ? me.x : 0, y: me ? me.y : 0 };
     this.effects = [];
     this.hitFlash = new Map(); // player id -> time the flash ends
+    this.anims = new Map();    // player id -> animation state (view only)
     this.dirty = true;
 
     this.colors = {
@@ -22,9 +23,17 @@ class Renderer {
       shadow: new Color(0, 0, 0, 0.25),
       slash: '#000000',
     };
-    // One body colour per team; extra teams wrap around.
+    this.partColors = {
+      skin: new Color(224, 182, 140),
+      hair: new Color(60, 40, 25),
+      eyes: new Color(25, 25, 30),
+      pants: new Color(55, 55, 70),
+      shoes: new Color(30, 25, 20),
+      blade: new Color(215, 215, 225),
+    };
+    // Shirt/sleeve colour per team; extra teams wrap around.
     this.teamColors = [
-      new Color(20, 20, 20),
+      new Color(40, 70, 160),
       new Color(150, 30, 30),
       new Color(30, 110, 40),
       new Color(200, 150, 20),
@@ -44,6 +53,7 @@ class Renderer {
     for (const e of events) {
       if (e.type === 'slash') {
         this.effects.push({ from: e.from, to: e.to, start: now, until: now + 300 });
+        this.animFor(e.playerId).attackStart = now;
         this.dirty = true;
       } else if (e.type === 'hit') {
         this.hitFlash.set(e.targetId, now + 150);
@@ -71,6 +81,42 @@ class Renderer {
     for (const [id, until] of this.hitFlash) {
       this.dirty = true; // redraw while flashing and once more when it ends
       if (until <= now) this.hitFlash.delete(id);
+    }
+    this.updateAnimations(dt, now);
+  }
+
+  animFor(id) {
+    if (!this.anims.has(id)) {
+      this.anims.set(id, { walkPhase: 0, walkAmount: 0, lastX: null, lastY: null, attackStart: null });
+    }
+    return this.anims.get(id);
+  }
+
+  // Walk cycles follow how far each character actually moved, so they look
+  // right for remote players too: no extra data needs to be sent.
+  updateAnimations(dt, now) {
+    const STRIDE = 0.9;          // tiles per full walk cycle
+    const ATTACK_MS = 300;
+    for (const p of this.game.players.values()) {
+      const a = this.animFor(p.id);
+      const moved = a.lastX === null ? 0 : Math.hypot(p.x - a.lastX, p.y - a.lastY);
+      a.lastX = p.x;
+      a.lastY = p.y;
+
+      const walking = p.onGround && !p.knockedOut && dt > 0 && moved / dt > 0.5;
+      if (walking) a.walkPhase += (moved / STRIDE) * Math.PI * 2;
+      const goal = walking ? 1 : 0;
+      a.walkAmount += (goal - a.walkAmount) * Math.min(1, dt * 12);
+      if (a.walkAmount < 0.01) a.walkAmount = 0;
+      if (a.walkAmount > 0) this.dirty = true;
+
+      if (a.attackStart !== null) {
+        a.attackT = (now - a.attackStart) / ATTACK_MS;
+        if (a.attackT >= 1) a.attackStart = a.attackT = null;
+        this.dirty = true;
+      } else {
+        a.attackT = null;
+      }
     }
   }
 
@@ -135,8 +181,9 @@ class Renderer {
 
   // Small bar floating above the character's head, drawn on top of everything.
   drawHealthBar(p) {
+    if (p.knockedOut) return;
     const cam = this.camera;
-    const head = this.iso._translatePoint(new Point(p.x - cam.x, p.y - cam.y, p.z + 1.7));
+    const head = this.iso._translatePoint(new Point(p.x - cam.x, p.y - cam.y, p.z + 1.45));
     const w = 60, h = 8, x = head.x - w / 2, y = head.y - 16;
     const ctx = this.iso.canvas.ctx;
     const frac = p.maxHealth ? p.health / p.maxHealth : 0;
@@ -174,25 +221,43 @@ class Renderer {
       toView(p.x - r, p.y + r, groundZ + 0.01),
     ]), this.colors.shadow, false);
 
-    const color = this.hitFlash.has(p.id)
-      ? new Color(255, 255, 255)
-      : this.teamColors[p.team % this.teamColors.length];
-    // Body parts as [x, y, z, width, depth, height] in a 1x1 cell, facing +x.
-    const parts = [
-      [0.5, 0.8, 0, 0.2, 0.2, 0.7],   // back leg
-      [0.5, 0, 0, 0.2, 0.2, 0.7],     // front leg
-      [0.5, 0, 0.7, 0.2, 1, 1],       // torso
-      [0.5, 0.4, 1.7, 0.2, 0.2, 0.2], // neck
-      [0.5, 0.2, 1.9, 0.2, 0.6, 0.3], // head
-    ];
-    const s = 0.6;
-    const alongY = Math.abs(p.facing.y) > Math.abs(p.facing.x);
-    for (const [px, py, pz, w, d, h] of parts) {
-      let ox = (px - 0.6) * s, oy = (py - 0.5) * s, sw = w * s, sd = d * s;
-      if (alongY) [ox, oy, sw, sd] = [oy, ox, sd, sw];
-      const origin = toView(p.x + ox, p.y + oy, p.z + pz * s);
-      this.iso.add(Shape.Prism(origin, sw, sd, h * s), color, true);
+    const a = this.animFor(p.id);
+    const boxes = buildCharacterBoxes({
+      walkPhase: a.walkPhase,
+      walkAmount: a.walkAmount,
+      air: p.onGround || p.knockedOut ? null : p.vz > 0 ? 'rise' : 'fall',
+      attackT: p.knockedOut ? null : a.attackT ?? null,
+      knockedOut: p.knockedOut,
+    });
+
+    // Rotate the model to face the way the character is facing.
+    const angle = Math.atan2(p.facing.y, p.facing.x);
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    const pivot = toView(p.x, p.y, p.z);
+
+    // Draw far boxes first so near ones cover them (Isomer's depth: x + y - 2z).
+    const placed = boxes.map((b) => {
+      const cu = b.u + b.du / 2, cv = b.v + b.dv / 2;
+      const depth = (cu * cos - cv * sin) + (cu * sin + cv * cos) - 2 * (b.z + b.dz / 2);
+      return { b, depth };
+    }).sort((m, n) => n.depth - m.depth);
+
+    for (const { b } of placed) {
+      const shape = Shape.Prism(toView(p.x + b.u, p.y + b.v, p.z + b.z), b.du, b.dv, b.dz)
+        .rotateZ(pivot, angle);
+      this.iso.add(shape, this.partColor(p, b.part), true);
     }
+  }
+
+  partColor(p, part) {
+    if (this.hitFlash.has(p.id)) return new Color(255, 255, 255);
+    const base = part === 'shirt' || part === 'sleeve'
+      ? this.teamColors[p.team % this.teamColors.length]
+      : this.partColors[part];
+    if (!p.knockedOut) return base;
+    // Knocked out: washed-out grey.
+    const g = Math.round((base.r + base.g + base.b) / 3 * 0.6 + 50);
+    return new Color(g, g, g);
   }
 
   drawEffects(now) {

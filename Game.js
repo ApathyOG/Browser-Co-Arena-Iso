@@ -106,6 +106,7 @@ class Game {
 
   applyCommand(player, cmd) {
     if (!cmd || !COMMANDS.includes(cmd.type)) return false;
+    if (player.knockedOut) return false;
     const num = (v) => (Number.isFinite(v) ? v : null);
     const x = num(cmd.x), y = num(cmd.y);
 
@@ -172,7 +173,7 @@ class Game {
   // hit when they touch down, if the spot they're going to land on is on the line.
   resolveSlashHits(attacker, from, to) {
     for (const target of this.players.values()) {
-      if (target.team === attacker.team) continue;
+      if (target.team === attacker.team || target.knockedOut) continue;
       const spot = target.onGround ? target : this.predictLanding(target);
       if (!spot) continue;
       if (Math.abs(spot.z - from.z) > STEP_HEIGHT) continue; // on a different level
@@ -196,6 +197,7 @@ class Game {
   }
 
   applyHit(target, hit) {
+    if (target.knockedOut) return;
     target.health = Math.max(0, target.health - hit.damage);
     this.events.push({
       type: 'hit',
@@ -205,6 +207,10 @@ class Game {
       damage: hit.damage,
       health: target.health,
     });
+    if (target.health === 0) {
+      target.knockOut();
+      this.events.push({ type: 'knockout', tick: this.tick, targetId: target.id, by: hit.by });
+    }
   }
 
   // Hand over the events since the last call (for effects, sounds, network).

@@ -177,6 +177,7 @@ class CharacterComponent extends MovingComponent {
     this.name = name || rest.id;
     this.maxHealth = 100;
     this.health = this.maxHealth;
+    this.knockedOut = false; // at 0 health: can't act and can't be hit
     // Hits that will apply when this character touches down
     // (a slash fired where they were going to land).
     this.pendingHits = [];
@@ -188,8 +189,17 @@ class CharacterComponent extends MovingComponent {
       team: this.team,
       name: this.name,
       health: this.health,
+      knockedOut: this.knockedOut,
       pendingHits: this.pendingHits.map((h) => ({ ...h })),
     };
+  }
+
+  knockOut() {
+    this.knockedOut = true;
+    this.inputDir = null;
+    this.target = null;
+    this.pendingSlash = null;
+    this.pendingHits = [];
   }
 
   applyState(s) {
@@ -197,6 +207,7 @@ class CharacterComponent extends MovingComponent {
     this.team = s.team;
     this.name = s.name;
     this.health = s.health;
+    this.knockedOut = !!s.knockedOut;
     this.pendingHits = (s.pendingHits || []).map((h) => ({ ...h }));
   }
 }
