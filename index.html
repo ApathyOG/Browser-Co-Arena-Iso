@@ -28,17 +28,21 @@
         </div>
         <div id="sidebarRight" class="panel">
             <h2 id="fps"></h2>
+            <p id="match"></p>
             <p id="position"></p>
         </div>
     </div>
 
     <script src="./isomer/dist/isomer.js"></script>
     <script src="Util.js"></script>
-    <script src="Input.js"></script>
+    <!-- Simulation (no DOM/drawing; could run on a server) -->
     <script src="Map.js"></script>
     <script src="Components.js"></script>
-    <script src="World.js"></script>
-    <script src="game.js"></script>
+    <script src="Game.js"></script>
+    <!-- Client: input, drawing, and the main loop -->
+    <script src="Input.js"></script>
+    <script src="Renderer.js"></script>
+    <script src="main.js"></script>
 </body>
 
 </html>

@@ -1,0 +1,158 @@
+// The authoritative game simulation.
+//
+// Multiplayer-ready rules this file follows:
+// - Players only change the game through commands (see COMMANDS below).
+//   Locally they come from the keyboard/mouse; later they can arrive over
+//   the network and go through exactly the same path.
+// - The simulation advances in fixed steps (SIM_DT), never by frame time,
+//   so every machine running it gets the same result from the same commands.
+// - No DOM, canvas or Isomer in here. Rendering reads state; it never writes it.
+// - The whole state can be saved and restored with snapshot()/loadSnapshot(),
+//   which is what a server sends to clients to keep them in sync.
+
+const SIM_RATE = 60;          // simulation steps per second
+const SIM_DT = 1 / SIM_RATE;  // seconds per step
+
+// Commands a player can send. Every field is validated before use, because
+// over the network they can't be trusted.
+//   { type: 'move',   x, y }    held direction; (0, 0) stops
+//   { type: 'moveTo', x, y }    walk to a point
+//   { type: 'leap',   x, y }    arc toward a point (up to LEAP_MAX_DISTANCE)
+//   { type: 'jump' }
+//   { type: 'slash',  x, y, z } attack toward a point
+const COMMANDS = ['move', 'moveTo', 'leap', 'jump', 'slash'];
+
+// Team sizes for each match type. Any list of team sizes works.
+const MATCH_MODES = {
+  '1v1': [1, 1],
+  '2v2': [2, 2],
+  '1v4': [1, 4],
+};
+
+class Game {
+  constructor(map) {
+    this.map = map;
+    this.tick = 0;
+    this.players = new Map(); // id -> CharacterComponent
+    this.pending = [];        // commands waiting for the next step
+    this.events = [];         // things that happened, for effects/sounds/network
+  }
+
+  // Build players for a match type, e.g. '2v2' -> p1,p2 on team 0; p3,p4 on team 1.
+  static createMatch(map, mode) {
+    const game = new Game(map);
+    const teamSizes = MATCH_MODES[mode] || MATCH_MODES['1v1'];
+    let n = 1;
+    teamSizes.forEach((size, team) => {
+      for (let i = 0; i < size; i++) game.addPlayer({ id: `p${n++}`, team });
+    });
+    return game;
+  }
+
+  addPlayer({ id, team, name }) {
+    const slot = [...this.players.values()].filter((p) => p.team === team).length;
+    const spawn = this.map.spawnFor(team, slot);
+    const player = new CharacterComponent({ id, team, name, x: spawn.x, y: spawn.y });
+    player.z = this.map.groundUnder(spawn.x, spawn.y, player.radius);
+    this.players.set(id, player);
+    return player;
+  }
+
+  removePlayer(id) {
+    this.players.delete(id);
+  }
+
+  // Commands are queued and applied at the start of the next step, so all
+  // commands for a step are handled together, in order.
+  queueCommand(playerId, command) {
+    this.pending.push({ playerId, command });
+  }
+
+  // Advance the simulation by one fixed step. Returns true if anything changed.
+  step() {
+    let changed = false;
+    for (const { playerId, command } of this.pending) {
+      const player = this.players.get(playerId);
+      if (player && this.applyCommand(player, command)) changed = true;
+    }
+    this.pending = [];
+
+    for (const player of this.players.values()) {
+      if (player.update(SIM_DT, this.map)) changed = true;
+    }
+    this.tick++;
+    return changed;
+  }
+
+  applyCommand(player, cmd) {
+    if (!cmd || !COMMANDS.includes(cmd.type)) return false;
+    const num = (v) => (Number.isFinite(v) ? v : null);
+    const x = num(cmd.x), y = num(cmd.y);
+
+    switch (cmd.type) {
+      case 'move': {
+        if (x === null || y === null) return false;
+        const len = Math.hypot(x, y);
+        if (len > 1) player.setInputDirection(x / len, y / len);
+        else player.setInputDirection(x, y);
+        return false; // takes effect when the player updates
+      }
+      case 'moveTo':
+        if (x === null || y === null) return false;
+        player.moveTo(x, y);
+        return false;
+      case 'leap':
+        if (x === null || y === null) return false;
+        player.leapTo(x, y, this.map);
+        return false;
+      case 'jump':
+        player.jump();
+        return false;
+      case 'slash': {
+        if (x === null || y === null) return false;
+        const z = num(cmd.z) ?? 0;
+        this.events.push({
+          type: 'slash',
+          tick: this.tick,
+          playerId: player.id,
+          from: { x: player.x, y: player.y, z: player.z + 0.8 },
+          to: { x, y, z },
+        });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Hand over the events since the last call (for effects, sounds, network).
+  drainEvents() {
+    const e = this.events;
+    this.events = [];
+    return e;
+  }
+
+  snapshot() {
+    return {
+      tick: this.tick,
+      players: [...this.players.values()].map((p) => p.toState()),
+    };
+  }
+
+  // Replace the current state with a snapshot (e.g. one received from a server).
+  loadSnapshot(snap) {
+    this.tick = snap.tick;
+    const seen = new Set();
+    for (const s of snap.players) {
+      let player = this.players.get(s.id);
+      if (!player) {
+        player = new CharacterComponent({ id: s.id, team: s.team, x: s.x, y: s.y });
+        this.players.set(s.id, player);
+      }
+      player.applyState(s);
+      seen.add(s.id);
+    }
+    for (const id of [...this.players.keys()]) {
+      if (!seen.has(id)) this.players.delete(id);
+    }
+  }
+}

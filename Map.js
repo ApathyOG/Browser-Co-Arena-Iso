@@ -1,11 +1,22 @@
 // Height map of the arena. Each tile has a height; 0 is the floor.
 // Named TileMap so it doesn't shadow JavaScript's built-in Map.
 class TileMap {
-  constructor(heights) {
+  // spawns[team] is a list of {x, y} spawn points for that team.
+  constructor(heights, spawns = [[{ x: 1.5, y: 1.5 }]]) {
     this.heights = heights; // heights[x][y]
     this.sizeX = heights.length;
     this.sizeY = heights[0].length;
     this.levels = [...new Set(heights.flat())].sort((a, b) => b - a);
+    this.spawns = spawns;
+  }
+
+  // Spawn point for the n-th player of a team. Teams and slots beyond what the
+  // map defines wrap around, nudged so players don't stack on one spot.
+  spawnFor(team, slot) {
+    const points = this.spawns[team % this.spawns.length];
+    const base = points[slot % points.length];
+    const lap = Math.floor(slot / points.length);
+    return { x: base.x + lap * 0.5, y: base.y + lap * 0.5 };
   }
 
   static arena(size = 20) {
@@ -25,7 +36,12 @@ class TileMap {
     fill(8, 8, 4, 4, 1);
     // A block you have to jump onto.
     fill(3, 13, 2, 2, 1);
-    return new TileMap(h);
+    // Opposite corners for the two teams, room for up to 4 each.
+    const spawns = [
+      [{ x: 2.5, y: 2.5 }, { x: 4.5, y: 2.5 }, { x: 2.5, y: 4.5 }, { x: 4.5, y: 4.5 }],
+      [{ x: 16.5, y: 16.5 }, { x: 14.5, y: 16.5 }, { x: 16.5, y: 14.5 }, { x: 14.5, y: 14.5 }],
+    ];
+    return new TileMap(h, spawns);
   }
 
   inBounds(tx, ty) {

@@ -1,3 +1,6 @@
+// Simulation entities. Pure game state and rules: no drawing, no DOM, no
+// Isomer, so the same code can run on a server or another client later.
+
 const GRAVITY = 25;     // tiles / s^2
 const JUMP_SPEED = 7;   // tiles / s, apex is about 1 tile
 const STEP_HEIGHT = 0.5; // highest ledge you can walk up without jumping
@@ -6,9 +9,12 @@ const LEAP_MAX_DISTANCE = 12;      // tiles
 const LEAP_BASE_HEIGHT = 1;        // arc height of a very short leap
 const LEAP_HEIGHT_PER_TILE = 0.25; // extra arc height per tile of distance
 
+const copyVec = (v) => (v ? { x: v.x, y: v.y } : null);
+
 // Anything that moves around the map with simple physics and collision.
 class MovingComponent {
-  constructor({ x, y, z = 0, speed = 4, radius = 0.3 }) {
+  constructor({ id, x, y, z = 0, speed = 4, radius = 0.3 }) {
+    this.id = id;
     this.x = x;
     this.y = y;
     this.z = z;
@@ -16,9 +22,15 @@ class MovingComponent {
     this.speed = speed;   // tiles / s
     this.radius = radius; // half-width of the collision footprint
     this.onGround = true;
-    this.target = null;   // click-to-move destination {x, y}
+    this.inputDir = null;    // held movement direction {x, y}, set by commands
+    this.target = null;      // click-to-move destination {x, y}
     this.airVelocity = null; // horizontal velocity during a leap
     this.facing = { x: 1, y: 0 };
+  }
+
+  setInputDirection(x, y) {
+    this.inputDir = x || y ? { x, y } : null;
+    if (this.inputDir) this.target = null;
   }
 
   moveTo(x, y) {
@@ -59,18 +71,17 @@ class MovingComponent {
       : { x: dx / airTime, y: dy / airTime };
   }
 
-  // Returns true if anything visible changed.
-  update(dt, map, inputDir) {
-    const before = `${this.x},${this.y},${this.z}`;
+  // Advance one simulation step. Returns true if anything visible changed.
+  update(dt, map) {
+    const before = `${this.x},${this.y},${this.z},${this.facing.x},${this.facing.y}`;
 
     let vx = 0, vy = 0;
     if (this.airVelocity) {
       vx = this.airVelocity.x;
       vy = this.airVelocity.y;
-    } else if (inputDir) {
-      this.target = null;
-      vx = inputDir.x * this.speed;
-      vy = inputDir.y * this.speed;
+    } else if (this.inputDir) {
+      vx = this.inputDir.x * this.speed;
+      vy = this.inputDir.y * this.speed;
     } else if (this.target) {
       const dx = this.target.x - this.x, dy = this.target.y - this.y;
       const dist = Math.hypot(dx, dy);
@@ -115,7 +126,7 @@ class MovingComponent {
       this.z = ground;
     }
 
-    return before !== `${this.x},${this.y},${this.z}`;
+    return before !== `${this.x},${this.y},${this.z},${this.facing.x},${this.facing.y}`;
   }
 
   tryMove(nx, ny, map) {
@@ -124,42 +135,48 @@ class MovingComponent {
     this.y = ny;
     return true;
   }
+
+  // Plain-data copy of everything needed to recreate this entity exactly.
+  // This is what a server would send to clients.
+  toState() {
+    return {
+      id: this.id,
+      x: this.x, y: this.y, z: this.z, vz: this.vz,
+      onGround: this.onGround,
+      inputDir: copyVec(this.inputDir),
+      target: copyVec(this.target),
+      airVelocity: copyVec(this.airVelocity),
+      facing: copyVec(this.facing),
+    };
+  }
+
+  applyState(s) {
+    this.x = s.x; this.y = s.y; this.z = s.z; this.vz = s.vz;
+    this.onGround = s.onGround;
+    this.inputDir = copyVec(s.inputDir);
+    this.target = copyVec(s.target);
+    this.airVelocity = copyVec(s.airVelocity);
+    this.facing = copyVec(s.facing);
+  }
 }
 
-// The player character: a little block figure drawn from prisms.
+// A player-controlled fighter.
 class CharacterComponent extends MovingComponent {
-  constructor(options) {
-    super(options);
-    this.color = options.color || new Color(20, 20, 20);
+  constructor({ team, name, ...rest }) {
+    super(rest);
+    this.team = team;
+    this.name = name || rest.id;
     this.health = 100;
   }
 
-  // `toView` maps world coordinates into camera space.
-  draw(iso, toView, groundZ) {
-    // Shadow on the ground beneath the character.
-    const r = this.radius;
-    iso.add(new Path([
-      toView(this.x - r, this.y - r, groundZ + 0.01),
-      toView(this.x + r, this.y - r, groundZ + 0.01),
-      toView(this.x + r, this.y + r, groundZ + 0.01),
-      toView(this.x - r, this.y + r, groundZ + 0.01),
-    ]), new Color(0, 0, 0, 0.25), false);
+  toState() {
+    return { ...super.toState(), team: this.team, name: this.name, health: this.health };
+  }
 
-    // Body parts as [x, y, z, width, depth, height] in a 1x1 cell, facing +x.
-    const parts = [
-      [0.5, 0.8, 0, 0.2, 0.2, 0.7],   // back leg
-      [0.5, 0, 0, 0.2, 0.2, 0.7],     // front leg
-      [0.5, 0, 0.7, 0.2, 1, 1],       // torso
-      [0.5, 0.4, 1.7, 0.2, 0.2, 0.2], // neck
-      [0.5, 0.2, 1.9, 0.2, 0.6, 0.3], // head
-    ];
-    const s = 0.6;
-    const alongY = Math.abs(this.facing.y) > Math.abs(this.facing.x);
-    for (const [px, py, pz, w, d, h] of parts) {
-      let ox = (px - 0.6) * s, oy = (py - 0.5) * s, sw = w * s, sd = d * s;
-      if (alongY) [ox, oy, sw, sd] = [oy, ox, sd, sw];
-      const origin = toView(this.x + ox, this.y + oy, this.z + pz * s);
-      iso.add(Shape.Prism(origin, sw, sd, h * s), this.color, true);
-    }
+  applyState(s) {
+    super.applyState(s);
+    this.team = s.team;
+    this.name = s.name;
+    this.health = s.health;
   }
 }
