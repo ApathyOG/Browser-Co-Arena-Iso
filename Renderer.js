@@ -1,5 +1,13 @@
 const TEAM_NAMES = ['Blue', 'Red', 'Green', 'Gold'];
 const DAMAGE_NUMBER_MS = 1100; // how long a damage number floats
+// Drawing sizes below are in "view pixels": two per CSS pixel, so a
+// 1080 x 720 game box is 2160 x 1440 of them, as the game was designed.
+const VIEW_PX_PER_CSS_PX = 2;
+const DESIGN_WIDTH = 1080, DESIGN_HEIGHT = 720; // CSS pixels of the desktop game box
+const BASE_TILE_SCALE = 70;      // Isomer scale (view pixels per tile) at the design size
+const MIN_ZOOM = 0.55;           // smaller boxes (phones) zoom the arena out, down to this
+const MIN_UI_SCALE = 0.75;       // ...and shrink the bars and banners, down to this
+const MAX_PIXEL_RATIO = 2;       // sharper on high-density screens, but not past 2x
 
 // Draws the game state for one viewer. It only reads the simulation; it never
 // changes it. Each client (or a spectator) has its own Renderer and camera.
@@ -20,6 +28,7 @@ class Renderer {
     this.chargeFlash = {};     // 'slash' / 'smash' -> time a "not enough charge" flash ends
     this.message = null;       // a note along the top of the view (see setMessage)
     this.dirty = true;
+    this.resize();
 
     this.colors = {
       floorA: new Color(150, 150, 150),
@@ -48,6 +57,31 @@ class Renderer {
       new Color(30, 110, 40),
       new Color(200, 150, 20),
     ];
+  }
+
+  // Fit the drawing to the canvas's size on the page. Call when that changes.
+  resize() {
+    const rect = this.canvas.getBoundingClientRect ? this.canvas.getBoundingClientRect() : null;
+    const cssW = rect && rect.width ? rect.width : DESIGN_WIDTH;
+    const cssH = rect && rect.height ? rect.height : DESIGN_HEIGHT;
+    const ratio = Math.min(MAX_PIXEL_RATIO, Math.max(1, (typeof devicePixelRatio === 'number' && devicePixelRatio) || 1));
+    const backW = Math.round(cssW * ratio), backH = Math.round(cssH * ratio);
+    if (this.canvas.width !== backW) this.canvas.width = backW;
+    if (this.canvas.height !== backH) this.canvas.height = backH;
+    this.viewW = cssW * VIEW_PX_PER_CSS_PX;
+    this.viewH = cssH * VIEW_PX_PER_CSS_PX;
+    this.viewToBacking = ratio / VIEW_PX_PER_CSS_PX;
+    const fit = Math.min(cssW / DESIGN_WIDTH, cssH / DESIGN_HEIGHT);
+    this.zoom = Math.max(MIN_ZOOM, Math.min(1, fit));
+    this.ui = Math.max(MIN_UI_SCALE, Math.min(1, fit));
+    const iso = this.iso;
+    iso.canvas.width = this.viewW; // what Isomer clears, in view pixels
+    iso.canvas.height = this.viewH;
+    iso.scale = BASE_TILE_SCALE * this.zoom;
+    iso._calculateTransformation();
+    iso.originX = this.viewW / 2;
+    iso.originY = this.viewH / 2;
+    this.dirty = true;
   }
 
   get map() {
@@ -265,8 +299,8 @@ class Renderer {
   // Convert a mouse position to the world point on the tile surface under it.
   screenToWorld(clientX, clientY) {
     const rect = this.canvas.getBoundingClientRect();
-    const sx = (clientX - rect.left) * (this.canvas.width / rect.width);
-    const sy = (clientY - rect.top) * (this.canvas.height / rect.height);
+    const sx = (clientX - rect.left) * (this.viewW / rect.width);
+    const sy = (clientY - rect.top) * (this.viewH / rect.height);
     const [[a, b], [c, d]] = this.iso.transformation;
     const det = a * d - b * c;
     // Cast down through each tile height from the top. The first tile that
@@ -294,9 +328,11 @@ class Renderer {
     const iso = this.iso;
     const cam = this.camera;
     const toView = (x, y, z) => new Point(x - cam.x, y - cam.y, z);
+    const ctx = iso.canvas.ctx;
+    const k = this.viewToBacking;
+    ctx.setTransform(k, 0, 0, k, 0, 0); // everything below is in view pixels
     iso.canvas.clear();
     // Screen shake: nudge the whole scene (not the banners) a few pixels.
-    const ctx = iso.canvas.ctx;
     ctx.save();
     if (this.shake) {
       const t = (now - this.shake.start) / (this.shake.until - this.shake.start);
@@ -325,7 +361,7 @@ class Renderer {
 
     // Skip tiles that are entirely off screen (the arena is bigger than the view).
     const project = (x, y, z) => iso._translatePoint(new Point(x - cam.x, y - cam.y, z));
-    const W = this.canvas.width, H = this.canvas.height, margin = iso.scale * 2;
+    const W = this.viewW, H = this.viewH, margin = iso.scale * 2;
     const onScreen = (x, y) => {
       const top = project(x + 0.5, y + 0.5, this.map.heights[x][y]);
       const foot = project(x + 0.5, y + 0.5, 0);
@@ -391,8 +427,9 @@ class Renderer {
       { kind: 'slash', label: 'Slash · Right-click', value: me.slashCharge, cost: SLASH_CHARGE_COST, color: [90, 160, 235] },
       { kind: 'smash', label: 'Smash · Space', value: me.smashCharge, cost: SMASH_CHARGE_COST, color: [225, 160, 70] },
     ];
-    const x = 40, w = 420, h = 30;
-    let y = this.canvas.height - 40 - bars.length * 86;
+    const u = this.ui;
+    const x = 40 * u, w = 420 * u, h = 30 * u, gap = 86 * u;
+    let y = this.viewH - 40 * u - bars.length * gap;
     ctx.save();
     for (const b of bars) {
       const ready = b.value >= b.cost;
@@ -400,7 +437,7 @@ class Renderer {
       if (flashing) this.dirty = true; // keep redrawing until the flash ends
       const [r, g, bl] = b.color;
 
-      ctx.font = 'bold 26px sans-serif';
+      ctx.font = `bold ${Math.round(26 * u)}px sans-serif`;
       ctx.textAlign = 'left';
       ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
       ctx.fillText(b.label, x + 2, y + 2);
@@ -409,7 +446,7 @@ class Renderer {
       ctx.textAlign = 'right';
       ctx.fillText(`${Math.floor(b.value)}`, x + w, y);
 
-      const top = y + 12;
+      const top = y + 12 * u;
       ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
       ctx.fillRect(x - 4, top - 4, w + 8, h + 8);
       ctx.fillStyle = ready ? `rgb(${r}, ${g}, ${bl})` : `rgba(${r}, ${g}, ${bl}, 0.4)`;
@@ -422,7 +459,7 @@ class Renderer {
         ctx.lineWidth = 6;
         ctx.strokeRect(x - 4, top - 4, w + 8, h + 8);
       }
-      y += 86;
+      y += gap;
     }
     ctx.restore();
   }
@@ -430,32 +467,39 @@ class Renderer {
   // Thin message bar along the top, for things that aren't urgent.
   drawStrip(text) {
     const ctx = this.iso.canvas.ctx;
-    const w = this.canvas.width;
+    const w = this.viewW, u = this.ui;
     ctx.save();
     ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
-    ctx.fillRect(0, 0, w, 72);
+    ctx.fillRect(0, 0, w, 72 * u);
     ctx.textAlign = 'center';
     ctx.fillStyle = '#ffffff';
-    ctx.font = '40px sans-serif';
-    ctx.fillText(text, w / 2, 50);
+    this.fitFont(ctx, text, '', 40 * u, w * 0.94);
+    ctx.fillText(text, w / 2, 50 * u);
     ctx.restore();
   }
 
   drawBanner(title, subtitle) {
     const ctx = this.iso.canvas.ctx;
-    const w = this.canvas.width;
-    const y = 300;
+    const w = this.viewW, u = this.ui;
+    const y = 120 + 180 * u; // a little lower on phones, clear of the score at the top
     ctx.save();
     ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
-    ctx.fillRect(0, y - 110, w, 200);
+    ctx.fillRect(0, y - 110 * u, w, 200 * u);
     ctx.textAlign = 'center';
     ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 96px sans-serif';
+    this.fitFont(ctx, title, 'bold ', 96 * u, w * 0.92);
     ctx.fillText(title, w / 2, y);
-    ctx.font = '48px sans-serif';
+    this.fitFont(ctx, subtitle, '', 48 * u, w * 0.92);
     ctx.fillStyle = '#dddddd';
-    ctx.fillText(subtitle, w / 2, y + 66);
+    ctx.fillText(subtitle, w / 2, y + 66 * u);
     ctx.restore();
+  }
+
+  // Set the font at `size`, or smaller if the text would be wider than maxWidth.
+  fitFont(ctx, text, weight, size, maxWidth) {
+    ctx.font = `${weight}${Math.round(size)}px sans-serif`;
+    const width = ctx.measureText(text).width;
+    if (width > maxWidth) ctx.font = `${weight}${Math.floor(size * maxWidth / width)}px sans-serif`;
   }
 
   // Small bar floating above the character's head, drawn on top of everything.

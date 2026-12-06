@@ -3,7 +3,8 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#0b0d12">
     <title>Isometric Arena</title>
     <link rel="stylesheet" href="style.css">
 </head>
@@ -42,6 +43,10 @@
 
         <section id="worldWrapper">
             <canvas id="game" width="2160" height="1440"></canvas>
+            <div id="mobileHud">
+                <span id="hudScore"></span>
+                <button id="hudMore" aria-label="Match menu">⋯</button>
+            </div>
             <div id="menu" hidden>
                 <div id="menuMain" class="screen">
                     <h2>Isometric Arena</h2>
@@ -76,6 +81,7 @@
         </section>
 
         <aside id="sidebarRight" class="panel">
+            <button id="closePanel" aria-label="Close">✕</button>
             <h2>Match</h2>
             <p id="match"></p>
             <p id="score"></p>

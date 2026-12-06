@@ -64,6 +64,11 @@ if (typeof window !== 'undefined' && window.addEventListener) window.addEventLis
 
 async function startGame() {
   input = new Input(document.getElementById('game'));
+  // Refit the drawing whenever the game box changes size (window resized,
+  // phone turned, the phone layout switching on or off).
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => { if (renderer) renderer.resize(); }).observe(document.getElementById('game'));
+  }
   setupMenu();
   if (params.has('offline')) {
     startOffline(params.get('mode') || '1v1');
@@ -112,6 +117,9 @@ function setupMenu() {
   document.getElementById('queueAgain').onclick = () => queue(menuMode);
   document.getElementById('backToMenu').onclick = () => showMenu('main');
   document.getElementById('leaveButton').onclick = leaveMatch;
+  // Phones: the match panel opens over the game from the ⋯ button.
+  document.getElementById('hudMore').onclick = () => document.body.classList.toggle('panelOpen');
+  document.getElementById('closePanel').onclick = () => document.body.classList.remove('panelOpen');
 }
 
 function updateModeButtons() {
@@ -355,6 +363,7 @@ function begin() {
   unacked = [];
   accumulator = 0;
   lastMoveKey = '';
+  document.body.classList.add('playing');
   renderer = new Renderer(document.getElementById('game'), game, localPlayerId);
   document.getElementById('leaveButton').hidden = false;
   const id = ++loopId;
@@ -371,6 +380,7 @@ function stopGame() {
   waitingToPlay = false;
   bots = [];
   document.getElementById('leaveButton').hidden = true;
+  document.body.classList.remove('playing', 'panelOpen');
 }
 
 function leaveMatch() {
@@ -540,6 +550,7 @@ function updateHud(dt) {
     return li;
   }));
   const phase = { waiting: 'Lobby', countdown: 'Starting', match: `Round ${game.round}`, matchOver: 'Match over' }[game.phase];
-  document.getElementById('score').textContent = `${phase} · ` +
-    Object.entries(game.scores).map(([team, s]) => `${renderer.teamName(+team)} ${s}`).join(' – ');
+  const scores = Object.entries(game.scores).map(([team, s]) => `${renderer.teamName(+team)} ${s}`).join(' – ');
+  document.getElementById('score').textContent = `${phase} · ${scores}`;
+  document.getElementById('hudScore').textContent = scores;
 }
