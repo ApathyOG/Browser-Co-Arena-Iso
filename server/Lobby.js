@@ -280,7 +280,10 @@ class Lobby {
         this.stepsSinceSnapshot = 0;
         const snap = this.game.snapshot();
         for (const [id, session] of this.clients) {
-          session.send(JSON.stringify({ t: 'state', snap: this.snapshotFor(id, snap), events: this.outbox, acks: this.acks }));
+          // Each player only gets their own ack: the others' would show how
+          // laggy each opponent is.
+          const acks = this.acks[id] ? { [id]: this.acks[id] } : {};
+          session.send(JSON.stringify({ t: 'state', snap: this.snapshotFor(id, snap), events: this.outbox, acks }));
         }
         this.outbox = [];
       }

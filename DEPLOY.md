@@ -27,8 +27,9 @@ Set these as environment variables on the host. The Dockerfile already sets
 | Variable | Default | What it does |
 |---|---|---|
 | `PORT` | 8124 | Port to listen on (some hosts set this for you) |
-| `TRUST_PROXY` | off | Set to `1` behind the host's proxy or load balancer, so per-player limits use the player's real address |
-| `MAX_LOBBIES` | 50 | Lobbies at once. Past that, people queue and wait in line |
+| `TRUST_PROXY` | off | Number of proxies in front of the server: `1` behind the host's proxy or load balancer, `2` with e.g. Cloudflare in front of that. Per-player limits then use the player's real address |
+| `ALLOWED_ORIGINS` | none | Other sites whose pages may connect (comma-separated, e.g. `https://example.com`). The game's own page always can |
+| `MAX_LOBBIES` | 50 | Lobbies at once. Past that, people queue and wait in line. At most half can be private (`?lobby=` links), and one address can start at most 2 private lobbies |
 | `MAX_CONNECTIONS` | 400 | Open connections at once |
 | `MAX_PER_ADDRESS` | 8 | Connections from one IP address |
 | `DRAIN_SECONDS` | 300 | On a restart, how long running matches may take to finish |
@@ -36,6 +37,9 @@ Set these as environment variables on the host. The Dockerfile already sets
 
 Almost every host runs behind a proxy, so `TRUST_PROXY=1` is nearly
 always right. Leave it off only when players connect straight to the server.
+Set it to the true number of proxies: too high, and players can fake their
+address to get around the per-address limits; too low, and everyone seems
+to share the proxy's address.
 
 ## Health check
 

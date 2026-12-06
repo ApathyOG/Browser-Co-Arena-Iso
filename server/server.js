@@ -23,7 +23,10 @@
 //   MAX_PER_ADDRESS   connections from one IP address (default 8)
 //   TRUST_PROXY=1     behind a hosting platform's proxy: take the player's
 //                     address from X-Forwarded-For (otherwise everyone would
-//                     seem to come from the proxy's address)
+//                     seem to come from the proxy's address). The number is how
+//                     many proxies are in front (2 for e.g. Cloudflare + host).
+//   ALLOWED_ORIGINS   extra sites (comma-separated, e.g. https://example.com)
+//                     whose pages may connect; the game's own page always can
 //   DRAIN_SECONDS     on shutdown, how long running matches may take to finish
 //                     (default 300; see "Restarting" below)
 //   RECONNECT_SECONDS how long a dropped player's place is kept (default 30)
@@ -54,11 +57,19 @@ const LAG_MS = Math.max(0, Number(process.env.LAG_MS) || 0);
 const MAX_LOBBIES = Number(process.env.MAX_LOBBIES) || 50;
 const MAX_CONNECTIONS = Number(process.env.MAX_CONNECTIONS) || 400;
 const MAX_PER_ADDRESS = Number(process.env.MAX_PER_ADDRESS) || 8;
-const TRUST_PROXY = process.env.TRUST_PROXY === '1';
+const TRUST_PROXY = Math.max(0, Math.floor(Number(process.env.TRUST_PROXY) || 0)); // proxies in front
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
 const DRAIN_SECONDS = Number(process.env.DRAIN_SECONDS) || 300;
 // A real player sends a few messages a second (direction changes, clicks).
 // Far more than that is a broken or hostile client: it gets disconnected.
 const MAX_MESSAGES_PER_SECOND = 60;
+// Private lobbies may use at most this share of MAX_LOBBIES (the rest is
+// kept for matchmaking), and one address may run only a few of them.
+const MAX_PRIVATE_LOBBIES = Math.max(1, Math.floor(MAX_LOBBIES / 2));
+const MAX_PRIVATE_PER_ADDRESS = 2;
+// Queueing or joining a lobby (each can start a new lobby): at most this many
+// times a minute per connection. Plenty for a person; stops lobby churning.
+const MAX_JOINS_PER_MINUTE = 10;
 
 // Run fn after the fake network delay (or now when there is none).
 const delayed = (fn) => (LAG_MS ? setTimeout(fn, LAG_MS) : fn());
@@ -128,9 +139,16 @@ setInterval(() => {
   for (const session of sessions) if (!session.lobby) session.send(data);
 }, 2000);
 
+// Names from players are cut down to letters, digits, spaces, _ and - (so no
+// line breaks in the server log, nothing odd on screen).
 const cleanName = (name) => String(name || '').replace(/[^\w \-]/g, '').trim().slice(0, MAX_NAME);
+const cleanLobbyName = (name) => String(name || '').replace(/[^\w \-]/g, '').trim().slice(0, 32) || 'main';
 
-function handleConnection(conn) {
+// Private lobbies made from each address (see MAX_PRIVATE_PER_ADDRESS).
+const privateByAddress = (address) =>
+  [...privateLobbies.values()].filter((l) => l.creatorAddress === address).length;
+
+function handleConnection(conn, address) {
   const session = {
     name: '',
     lobby: null,      // the Lobby they're in, if any
@@ -145,6 +163,15 @@ function handleConnection(conn) {
   sessions.add(session);
   session.send(statusMessage());
   let windowStart = Date.now(), messagesInWindow = 0;
+  let joinTimes = []; // when this connection last queued or joined (for MAX_JOINS_PER_MINUTE)
+  const tooManyJoins = () => {
+    const now = Date.now();
+    joinTimes = joinTimes.filter((t) => now - t < 60000);
+    if (joinTimes.length >= MAX_JOINS_PER_MINUTE) return true;
+    joinTimes.push(now);
+    return false;
+  };
+  const SLOW_DOWN = 'You are joining too often. Wait a minute and try again.';
 
   conn.on('message', (text) => {
     if (conn.closed) return;
@@ -185,6 +212,10 @@ function handleConnection(conn) {
       const back = [...publicLobbies, ...privateLobbies.values()].some((l) => l.rejoin(session, msg.token));
       if (!back) session.send({ t: 'rejoinFailed' });
     } else if (msg.t === 'queue' && !busy) {
+      if (tooManyJoins()) {
+        session.send({ t: 'full', reason: SLOW_DOWN });
+        return;
+      }
       session.name = cleanName(msg.name);
       if (!matchmaker.enqueue(session, String(msg.mode))) {
         session.send({ t: 'full', reason: 'That match type is not available.' });
@@ -192,15 +223,24 @@ function handleConnection(conn) {
     } else if (msg.t === 'cancelQueue') {
       matchmaker.cancel(session);
     } else if (msg.t === 'join' && !busy) {
-      const lobbyName = String(msg.lobby || 'main').slice(0, 32);
+      const lobbyName = cleanLobbyName(msg.lobby);
+      if (tooManyJoins()) {
+        session.send({ t: 'full', lobby: lobbyName, reason: SLOW_DOWN });
+        return;
+      }
       session.name = cleanName(msg.name);
       let lobby = privateLobbies.get(lobbyName);
       if (!lobby) {
-        if (lobbyCount() >= MAX_LOBBIES) {
+        if (lobbyCount() >= MAX_LOBBIES || privateLobbies.size >= MAX_PRIVATE_LOBBIES) {
           session.send({ t: 'full', lobby: lobbyName, reason: 'The server is busy. Try again soon.' });
           return;
         }
+        if (privateByAddress(address) >= MAX_PRIVATE_PER_ADDRESS) {
+          session.send({ t: 'full', lobby: lobbyName, reason: 'Too many private lobbies from your network.' });
+          return;
+        }
         lobby = makeLobby({ name: lobbyName, mode: String(msg.mode || '1v1'), isPublic: false });
+        lobby.creatorAddress = address;
         privateLobbies.set(lobbyName, lobby);
       }
       if (!lobby.join(session)) {
@@ -320,7 +360,29 @@ const isPrivate = (rel) => {
   return parts[0].toLowerCase() === 'server' || parts.some((part) => part.startsWith('.'));
 };
 
-const server = http.createServer((req, res) => {
+// Headers on every page and file: scripts, styles and connections only from
+// this server; no embedding in other sites' frames; no guessing file types.
+// (The page has no inline scripts or styles, which is what makes the
+// Content-Security-Policy possible.)
+function securityHeaders(req) {
+  const host = String(req.headers.host || '').replace(/[^\w.:\-\[\]]/g, '');
+  return {
+    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+      `connect-src 'self' ws://${host} wss://${host}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+  };
+}
+
+const server = http.createServer({
+  // Requests that trickle in slowly ("slowloris") are cut off instead of
+  // holding a connection open: the headers must arrive within 10 s, the whole
+  // request within 15 s, checked every 2 s.
+  headersTimeout: 10000,
+  requestTimeout: 15000,
+  connectionsCheckingInterval: 2000,
+}, (req, res) => {
   // Health check for the hosting platform (and a quick look at the load).
   if (req.url === '/healthz') {
     const h = health();
@@ -328,6 +390,7 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify(h));
     return;
   }
+  for (const [name, value] of Object.entries(securityHeaders(req))) res.setHeader(name, value);
   let urlPath;
   try {
     urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname);
@@ -356,14 +419,40 @@ const server = http.createServer((req, res) => {
     });
   });
 });
+// Idle keep-alive page connections close after 5 s, and there's a cap on all
+// connections at once (game connections have their own, lower limits below).
+server.keepAliveTimeout = 5000;
+server.maxConnections = MAX_CONNECTIONS + 200;
 
 // Connection limits: in total, and per IP address.
 let connectionCount = 0;
 const perAddress = new Map(); // address -> open connections
 
+// The player's address. Behind TRUST_PROXY proxies, X-Forwarded-For reads
+// "what the client claimed, ..., what each proxy saw": each proxy adds the
+// address it got the request from at the end. Only those last entries can be
+// trusted (anything before them the client can make up), so count from the end.
 function clientAddress(req) {
-  const forwarded = TRUST_PROXY && req.headers['x-forwarded-for'];
-  return (forwarded ? String(forwarded).split(',')[0].trim() : req.socket.remoteAddress) || '?';
+  if (TRUST_PROXY) {
+    const list = String(req.headers['x-forwarded-for'] || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const seenByProxy = list[list.length - TRUST_PROXY];
+    if (seenByProxy) return seenByProxy;
+  }
+  return req.socket.remoteAddress || '?';
+}
+
+// Game connections only from the game's own page (or ALLOWED_ORIGINS), so
+// other websites can't make their visitors' browsers connect. Clients that
+// aren't browsers send no Origin; they can't be used that way, so they're fine.
+function originAllowed(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  if (ALLOWED_ORIGINS.includes(origin)) return true;
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
 }
 
 server.on('upgrade', (req, socket, head) => {
@@ -371,6 +460,10 @@ server.on('upgrade', (req, socket, head) => {
   try { pathname = new URL(req.url, 'http://x').pathname; } catch { pathname = null; }
   if (pathname !== '/ws') {
     socket.destroy();
+    return;
+  }
+  if (!originAllowed(req)) {
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     return;
   }
   const address = clientAddress(req);
@@ -389,7 +482,7 @@ server.on('upgrade', (req, socket, head) => {
     if (left > 0) perAddress.set(address, left);
     else perAddress.delete(address);
   });
-  handleConnection(conn);
+  handleConnection(conn, address);
   // Data that came in the same packet as the request (a client that didn't
   // wait for our answer before sending its first message).
   if (head && head.length) conn.onData(head);

@@ -57,6 +57,11 @@ let searchTimer = null;
 let reconnecting = false;
 let afterRejoinFailed = null; // what to do if the server can't take us back
 
+// Start once the page has loaded. (Set up here rather than with an onload
+// attribute in the page: the server's Content-Security-Policy allows no
+// inline scripts.)
+if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('load', startGame);
+
 async function startGame() {
   input = new Input(document.getElementById('game'));
   setupMenu();
