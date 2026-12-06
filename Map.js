@@ -53,8 +53,8 @@ class TileMap {
     // A stone column in each of the other two corners (behind each team's
     // spawn). Solid like the walls: nobody gets through or onto them, and
     // they stop slashes and smashes, so they're cover.
-    fill(1, 1, 2, 2, 2.5, { wall: true, look: 'column' });
-    fill(size - 4, size - 4, 2, 2, 2.5, { wall: true, look: 'column' });
+    fill(2, 2, 1, 1, 2.5, { wall: true, look: 'column' });
+    fill(size - 4, size - 4, 1, 1, 2.5, { wall: true, look: 'column' });
     // Opposite corners for the two teams, room for up to 4 each.
     const spawns = [
       [{ x: 3.5, y: 3.5 }, { x: 6.5, y: 3.5 }, { x: 3.5, y: 6.5 }, { x: 6.5, y: 6.5 }],
