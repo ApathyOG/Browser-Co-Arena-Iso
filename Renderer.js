@@ -26,7 +26,10 @@ class Renderer {
       floorB: new Color(160, 160, 160),
       tier: new Color(175, 175, 175),
       wall: new Color(117, 20, 0),
-      block: new Color(40, 90, 150),
+      blue: new Color(40, 90, 150),
+      red: new Color(160, 40, 35),
+      column: new Color(150, 140, 125),
+      columnSeeThrough: new Color(150, 140, 125, 0.35),
       base: new Color(120, 120, 120),
       shadow: new Color(0, 0, 0, 0.25),
     };
@@ -480,10 +483,22 @@ class Renderer {
       ]), color, false);
       return;
     }
-    let color = this.colors.tier;
-    if (this.map.isWall(x, y)) color = this.colors.wall;
-    else if (h === 1 && x < 10) color = this.colors.block;
+    const look = this.map.looks[x][y];
+    let color = this.colors[look] || this.colors.tier;
+    if (look === 'column' && this.hidesSomeone(x, y, h)) color = this.colors.columnSeeThrough;
     this.iso.add(Shape.Prism(toView(x, y, 0), 1, 1, h), color, true);
+  }
+
+  // Would a tile this tall, drawn in front, cover a character standing
+  // behind it on screen? (Columns then go see-through.) "Behind" is further
+  // up the screen: a larger x + y, within the band the tile's height covers.
+  hidesSomeone(x, y, h) {
+    for (const p of this.game.players.values()) {
+      const depth = (p.x + p.y) - (x + 1 + y + 1); // >0: behind the tile's front corner
+      const across = (p.x - p.y) - (x - y);        // sideways on screen, in the same units
+      if (depth > -1 && depth < 2 * h + 2 && Math.abs(across) < 2.5) return true;
+    }
+    return false;
   }
 
   // A little block figure built from prisms, with a shadow on the ground.

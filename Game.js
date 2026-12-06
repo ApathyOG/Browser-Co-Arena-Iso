@@ -359,8 +359,10 @@ class Game {
     if (!this.spendCharge(player, 'smash')) return;
     const at = { x: player.x, y: player.y, z: player.z };
     this.events.push({ type: 'smash', tick: this.tick, playerId: player.id, at, radius: SMASH_RADIUS });
+    // Enemies behind a column (or wall) are sheltered from the shockwave.
     this.hitEnemies(player, at.z,
-      (spot, target) => Math.hypot(spot.x - at.x, spot.y - at.y) <= SMASH_RADIUS + target.radius,
+      (spot, target) => Math.hypot(spot.x - at.x, spot.y - at.y) <= SMASH_RADIUS + target.radius &&
+        !this.map.wallBetween(at, spot),
       SMASH_DAMAGE_MIN, SMASH_DAMAGE_MAX, hits);
   }
 
