@@ -55,6 +55,10 @@ class Input {
     clickTarget.addEventListener('contextmenu', (e) => e.preventDefault());
 
     this.setupButtons();
+    // Phones and tablets show the touch controls from the start.
+    if (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
+      Input.setTouchMode(true);
+    }
   }
 
   // Show the touch controls after a touch, and hide them again on mouse use.

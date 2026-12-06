@@ -7,6 +7,13 @@
     <meta name="theme-color" content="#0b0d12">
     <title>Isometric Arena</title>
     <link rel="stylesheet" href="style.css">
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+    <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Arena">
 </head>
 
 <body>
@@ -49,6 +56,7 @@
                 <button id="slashButton" class="touchButton" aria-label="Slash (tap or drag to aim)">Slash</button>
                 <button id="smashButton" class="touchButton" aria-label="Smash">Smash</button>
             </div>
+            <div id="rotateHint" hidden>Turn your phone sideways to see more of the arena</div>
             <div id="mobileHud">
                 <span id="hudScore"></span>
                 <button id="hudMore" aria-label="Match menu">⋯</button>

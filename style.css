@@ -395,12 +395,32 @@ body.touch.playing #touchControls {
 .touchButton:hover:not(:disabled) { background:
     radial-gradient(circle, rgba(16, 19, 27, 0.82) 62%, transparent 63%),
     conic-gradient(var(--fill, #888) var(--charge, 100%), rgba(255, 255, 255, 0.12) 0); }
-#smashButton { --fill: rgb(225, 160, 70); width: 84px; height: 84px; font-size: 14px;
+/* Leap bottom left; Slash bottom right; a smaller Smash just left of Slash. */
+#leapButton { --fill: rgb(255, 190, 80); --charge: 100%; width: 76px; height: 76px;
+  left: calc(20px + env(safe-area-inset-left)); bottom: calc(20px + env(safe-area-inset-bottom)); }
+#slashButton { --fill: rgb(90, 160, 235); width: 84px; height: 84px; font-size: 14px;
   right: calc(20px + env(safe-area-inset-right)); bottom: calc(20px + env(safe-area-inset-bottom)); }
-#slashButton { --fill: rgb(90, 160, 235); width: 68px; height: 68px;
-  right: calc(118px + env(safe-area-inset-right)); bottom: calc(18px + env(safe-area-inset-bottom)); }
-#leapButton { --fill: rgb(255, 190, 80); --charge: 100%; width: 68px; height: 68px;
-  right: calc(30px + env(safe-area-inset-right)); bottom: calc(118px + env(safe-area-inset-bottom)); }
+#smashButton { --fill: rgb(225, 160, 70); width: 60px; height: 60px; font-size: 11px;
+  right: calc(118px + env(safe-area-inset-right)); bottom: calc(22px + env(safe-area-inset-bottom)); }
+
+#rotateHint {
+  position: absolute;
+  bottom: calc(124px + env(safe-area-inset-bottom)); /* above the buttons, clear of the banners */
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 32px);
+  padding: 10px 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: rgba(12, 14, 20, 0.92);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+  cursor: pointer;
+}
+#rotateHint[hidden] { display: none; }
 
 /* ---- Phones (and very small windows): the game takes the whole screen ---- */
 #mobileHud, #closePanel { display: none; }
@@ -430,6 +450,11 @@ body.touch.playing #touchControls {
 
 @media (max-width: 760px), (max-height: 500px) {
   html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+  /* No blur over the game: on phones it costs frame rate and some GPUs draw
+     it with glitches. The overlays are dark enough without it. */
+  #menu, #notice, #mobileHud, .topbar { backdrop-filter: none; }
+  #menu { background: rgba(8, 9, 13, 0.8); }
+  #mobileHud { background: rgba(12, 14, 20, 0.88); }
   .topbar, .footer, #sidebarLeft, #sidebarRight { display: none; }
   #wrapper { display: block; padding: 0; }
   #worldWrapper {

@@ -14,7 +14,14 @@ const MAX_PIXEL_RATIO = 2;       // sharper on high-density screens, but not pas
 class Renderer {
   constructor(canvas, game, localPlayerId) {
     this.canvas = canvas;
+    // An opaque canvas, painted edge to edge every frame (see paintBackground):
+    // nothing from an earlier frame can show through, and phones composite
+    // it faster. The first getContext call decides this; Isomer's own call
+    // gets the same context.
+    if (canvas.getContext) canvas.getContext('2d', { alpha: false });
     this.iso = new Isomer(canvas);
+    this.maxPixelRatio = MAX_PIXEL_RATIO; // lowered if the frame rate is poor (see lowerResolution)
+    this.vibrate = false;      // buzz on hits (touch screens)
     this.game = game;
     this.localPlayerId = localPlayerId;
     const me = this.localPlayer();
@@ -66,7 +73,7 @@ class Renderer {
     const rect = this.canvas.getBoundingClientRect ? this.canvas.getBoundingClientRect() : null;
     const cssW = rect && rect.width ? rect.width : DESIGN_WIDTH;
     const cssH = rect && rect.height ? rect.height : DESIGN_HEIGHT;
-    const ratio = Math.min(MAX_PIXEL_RATIO, Math.max(1, (typeof devicePixelRatio === 'number' && devicePixelRatio) || 1));
+    const ratio = Math.min(this.maxPixelRatio, Math.max(1, (typeof devicePixelRatio === 'number' && devicePixelRatio) || 1));
     const backW = Math.round(cssW * ratio), backH = Math.round(cssH * ratio);
     if (this.canvas.width !== backW) this.canvas.width = backW;
     if (this.canvas.height !== backH) this.canvas.height = backH;
@@ -83,7 +90,32 @@ class Renderer {
     iso._calculateTransformation();
     iso.originX = this.viewW / 2;
     iso.originY = this.viewH / 2;
+    this.background = null; // rebuilt for the new size
     this.dirty = true;
+  }
+
+  // Draw at lower resolution to save work on a slow device. Returns false
+  // if it's already as low as it goes.
+  lowerResolution() {
+    const current = Math.min(this.maxPixelRatio, Math.max(1, (typeof devicePixelRatio === 'number' && devicePixelRatio) || 1));
+    if (current <= 1) return false;
+    this.maxPixelRatio = Math.max(1, current - 0.5);
+    this.resize();
+    return true;
+  }
+
+  // Fill the whole view with the arena's dark backdrop.
+  paintBackground(ctx) {
+    if (!this.background) {
+      const w = this.viewW, h = this.viewH;
+      const g = ctx.createRadialGradient(w / 2, h * 0.45, 0, w / 2, h * 0.45, Math.max(w, h) * 0.75);
+      g.addColorStop(0, '#2a1714');
+      g.addColorStop(0.6, '#170c0b');
+      g.addColorStop(1, '#0f0808');
+      this.background = g;
+    }
+    ctx.fillStyle = this.background;
+    ctx.fillRect(0, 0, this.viewW, this.viewH);
   }
 
   get map() {
@@ -195,6 +227,10 @@ class Renderer {
     this.pendingHitEffects = this.pendingHitEffects.filter(({ at, event }) => {
       if (at > now) return true;
       this.hitFlash.set(event.targetId, now + 150);
+      if (this.vibrate && typeof navigator !== 'undefined' && navigator.vibrate) {
+        if (event.targetId === this.localPlayerId) navigator.vibrate(45);   // you got hit
+        else if (event.by === this.localPlayerId) navigator.vibrate(15);    // you hit someone
+      }
       this.addDamageNumber(event, now);
       return false;
     });
@@ -374,7 +410,7 @@ class Renderer {
     const ctx = iso.canvas.ctx;
     const k = this.viewToBacking;
     ctx.setTransform(k, 0, 0, k, 0, 0); // everything below is in view pixels
-    iso.canvas.clear();
+    this.paintBackground(ctx);
     // Screen shake: nudge the whole scene (not the banners) a few pixels.
     ctx.save();
     if (this.shake) {

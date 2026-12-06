@@ -51,6 +51,11 @@ let lastMoveKey = '';
 let lastMoveSentMs = 0;
 const MOVE_RESEND_MS = 50; // a sweeping joystick changes direction at most 20 times a second
 let fpsAccumulator = { frames: 0, time: 0 };
+// Frame rate watch: if it stays low, draw at a lower resolution.
+let perfWatch = { frames: 0, time: 0 };
+const PERF_WINDOW_SECONDS = 3;
+const PERF_MIN_FPS = 40;
+let rotateHintTimer = null;
 
 // Menu state.
 let menuMode = MENU_MODES.includes(params.get('mode')) ? params.get('mode') : '1v1';
@@ -122,6 +127,12 @@ function setupMenu() {
   // Phones: the match panel opens over the game from the ⋯ button.
   document.getElementById('hudMore').onclick = () => document.body.classList.toggle('panelOpen');
   document.getElementById('closePanel').onclick = () => document.body.classList.remove('panelOpen');
+  document.getElementById('rotateHint').onclick = (e) => { e.currentTarget.hidden = true; };
+  if (window.matchMedia) {
+    window.matchMedia('(orientation: portrait)').addEventListener('change', (e) => {
+      if (!e.matches) document.getElementById('rotateHint').hidden = true;
+    });
+  }
 }
 
 function updateModeButtons() {
@@ -366,6 +377,8 @@ function begin() {
   accumulator = 0;
   lastMoveKey = '';
   document.body.classList.add('playing');
+  perfWatch = { frames: 0, time: -2 }; // ignore the first 2 s while things settle
+  showRotateHint();
   renderer = new Renderer(document.getElementById('game'), game, localPlayerId);
   document.getElementById('leaveButton').hidden = false;
   const id = ++loopId;
@@ -454,7 +467,9 @@ function gameLoop(nowMs, id) {
   if (id !== loopId) return; // this match was left or ended
   // Online, keep up with real time through longer stalls (e.g. a background
   // tab), so our step count stays in line with the server's.
-  const frameDt = Math.min((nowMs - lastFrameMs) / 1000, online ? MAX_ONLINE_FRAME_TIME : MAX_FRAME_TIME);
+  const rawDt = (nowMs - lastFrameMs) / 1000;
+  const frameDt = Math.min(rawDt, online ? MAX_ONLINE_FRAME_TIME : MAX_FRAME_TIME);
+  watchFrameRate(rawDt);
   lastFrameMs = nowMs;
 
   sendLocalCommands();
@@ -548,11 +563,38 @@ function touchTarget(action, me) {
   };
 }
 
+// If frames come too slowly for a few seconds, draw at a lower resolution
+// (sharp drawing on a high-density phone screen is 4x the pixels).
+function watchFrameRate(dt) {
+  if (dt <= 0 || dt > 0.25) return; // a pause (tab in the background), not slowness
+  perfWatch.frames++;
+  perfWatch.time += dt;
+  if (perfWatch.time < PERF_WINDOW_SECONDS) return;
+  const fps = perfWatch.frames / perfWatch.time;
+  perfWatch = { frames: 0, time: 0 };
+  if (fps < PERF_MIN_FPS && renderer.lowerResolution()) {
+    console.info(`Frame rate ${fps.toFixed(0)}: drawing at ${renderer.maxPixelRatio}x resolution`);
+  }
+}
+
+// Holding a phone upright shows less of the arena: suggest turning it, once
+// per visit.
+function showRotateHint() {
+  const hint = document.getElementById('rotateHint');
+  const portrait = window.matchMedia && window.matchMedia('(orientation: portrait)').matches;
+  if (!hint || !Input.touchMode || !portrait || sessionStorage.getItem('rotateHintShown')) return;
+  sessionStorage.setItem('rotateHintShown', '1');
+  hint.hidden = false;
+  clearTimeout(rotateHintTimer);
+  rotateHintTimer = setTimeout(() => { hint.hidden = true; }, 6000);
+}
+
 // Touch controls: the aim preview while a button is dragged, and how full
 // each attack button's charge is.
 function updateTouchControls(me) {
   const touch = Input.touchMode;
   if (renderer.hideChargeBars !== touch) { renderer.hideChargeBars = touch; renderer.dirty = true; }
+  renderer.vibrate = touch;
   if (!touch || !me) return;
   const aim = input.currentAim();
   renderer.setAim(aim ? { type: aim.type, from: me, to: touchTarget(aim, me) } : null);
