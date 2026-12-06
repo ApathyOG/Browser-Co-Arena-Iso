@@ -111,6 +111,16 @@ docker stop arena && docker rm arena   # waits for running matches
 # run the `docker run` line above again
 ```
 
+## Render
+
+`render.yaml` sets everything up. On render.com, choose New → Blueprint and
+pick this repo. It makes a Starter web service built from the Dockerfile, with
+the `/healthz` check, a 300-second shutdown grace period so matches finish
+during a redeploy, and `TRUST_PROXY=1`. Every push to `master` redeploys.
+
+Change `region` in `render.yaml` to the one nearest your players before the
+first deploy; Render can't move a service to another region later.
+
 ## More than one server (later)
 
 The matchmaker only reaches lobbies through a small interface: `host` in

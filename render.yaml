@@ -1,0 +1,28 @@
+# Render Blueprint: on render.com choose New -> Blueprint and pick this repo.
+# Reference: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: isometric-arena
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    branch: master
+    # The free plan sleeps after 15 idle minutes, which cuts off matches.
+    plan: starter
+    # Pick the region closest to your players: oregon, ohio, virginia,
+    # frankfurt or singapore. It can't be changed after the service is made.
+    region: oregon
+    # Answers 503 while a restart drains, so new players go to the new copy.
+    healthCheckPath: /healthz
+    # On a redeploy the old copy gets SIGTERM and lets running matches finish.
+    # Render waits this long (max 300) before force-stopping it.
+    maxShutdownDelaySeconds: 300
+    autoDeployTrigger: commit
+    envVars:
+      # Render's proxy sits in front, so read the player's address from it.
+      - key: TRUST_PROXY
+        value: "1"
+      # Matches maxShutdownDelaySeconds above.
+      - key: DRAIN_SECONDS
+        value: "290"
+      # PORT is set by Render; the server reads it.
