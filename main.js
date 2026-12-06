@@ -1,19 +1,25 @@
 //-------------------------------------------------------Writen by Ryan A. Garst
-// Entry point: sets up a match, turns local input into commands, and runs
-// the fixed-step simulation plus rendering.
+// Entry point: the menu, the connection to the server, and the game loop
+// (local input -> commands, the fixed-step simulation, rendering).
 //
-// Online (when served by server/server.js): joins a lobby on the server.
-//   ?lobby=name  which lobby to join (default "main"); share the link to play together
-//   ?mode=2v2    match type, chosen by whoever creates the lobby
+// The page opens on the menu: pick 1v1 or 2v2 and "Find match" to queue on
+// the server, or "Practice vs bots" to play offline. After a match you're
+// back in the menu with the result.
+//
+// Shortcuts in the address:
+//   ?lobby=name  join a private lobby by name (share the link to play together)
+//   ?mode=2v2    match type: picks it in the menu; for a private lobby, chosen
+//                by whoever creates it
 //   ?name=Ryan   your display name
-// Offline (any other web server, or ?offline): you against local bots.
-//   ?mode=2v2 or ?mode=1v4, ?player=p2 to pick your character,
-//   ?ai=easy|normal|hard or ?ai=off for the bots.
+//   ?offline     straight into practice against bots (also used when there's
+//                no game server). There: ?mode=1v4 too, ?player=p2 to pick
+//                your character, ?ai=easy|normal|hard or ?ai=off for the bots.
 
 const MAX_FRAME_TIME = 0.25; // seconds of simulation to catch up after a stall
 const MAX_ONLINE_FRAME_TIME = 2;
 const MAX_REPLAY_STEPS = 2 * SIM_RATE; // give up predicting past this much lag (2 s)
 const MAX_SMOOTHED_ERROR = 1.5; // tiles; bigger corrections (respawns) snap instead
+const MENU_MODES = ['1v1', '2v2'];
 
 // Online lag handling ("client-side prediction with server reconciliation"):
 // your own commands take effect here at once, and also go to the server
@@ -25,39 +31,127 @@ let clientStep = 0;   // simulation steps run here so far
 let commandSeq = 0;   // number of the last command sent
 let unacked = [];     // [{ seq, step, cmd }] sent but not yet applied by the server
 
-let game;
+const params = new URLSearchParams(location.search);
+let game = null;      // the match being played, if any
 let renderer;
 let input;
 let localPlayerId;
 let bots = [];
-let socket = null; // WebSocket to the server when playing online
+let socket = null;    // WebSocket to the server (open for the whole visit)
+let online = false;   // the current match is on the server (not practice)
+let loopId = 0;       // bumped to stop the running game loop
 let connectionLost = false;
-let serverError = null;     // what the server said before it closed the connection
 let waitingToPlay = false;  // joined mid-round: watching (a bot plays for us) until it ends
 let lastFrameMs = 0;
 let accumulator = 0;
 let lastMoveKey = '';
 let fpsAccumulator = { frames: 0, time: 0 };
 
+// Menu state.
+let menuMode = MENU_MODES.includes(params.get('mode')) ? params.get('mode') : '1v1';
+let searchStart = 0;
+let searchTimer = null;
+
 async function startGame() {
-  const params = new URLSearchParams(location.search);
-  if (!params.has('offline')) {
-    try {
-      await startOnline(params);
-      return;
-    } catch (err) {
-      if (err.full) {
-        // There is a server, it just turned us away: say so, and let the player choose.
-        showNotice(err.message, [
-          { label: 'Try again', action: () => location.reload() },
-          { label: 'Play offline', action: () => { hideNotice(); startOffline(params); } },
-        ]);
-        return;
-      }
-      console.info(`Playing offline (${err.message})`);
-    }
+  input = new Input(document.getElementById('game'));
+  setupMenu();
+  if (params.has('offline')) {
+    startOffline(params.get('mode') || '1v1');
+    return;
   }
-  startOffline(params);
+  try {
+    await connect();
+  } catch {
+    setServerStatus('No game server found · practice only', false);
+    showMenu('main');
+    return;
+  }
+  if (params.has('lobby')) joinPrivate(params.get('lobby'));
+  else showMenu('main');
+}
+
+// ---------------------------------------------------------------------------
+// Menu
+
+function setupMenu() {
+  const nameInput = document.getElementById('nameInput');
+  nameInput.value = params.get('name') || localStorage.getItem('arenaName') || '';
+  nameInput.addEventListener('input', () => localStorage.setItem('arenaName', playerName()));
+
+  for (const b of document.querySelectorAll('#menu .mode')) {
+    b.onclick = () => { menuMode = b.dataset.mode; updateModeButtons(); };
+  }
+  updateModeButtons();
+
+  document.getElementById('findMatch').onclick = () => queue(menuMode);
+  document.getElementById('practice').onclick = () => startOffline(menuMode);
+  document.getElementById('cancelSearch').onclick = () => {
+    if (socket) socket.send(JSON.stringify({ t: 'cancelQueue' }));
+    showMenu('main');
+  };
+  document.getElementById('queueAgain').onclick = () => queue(menuMode);
+  document.getElementById('backToMenu').onclick = () => showMenu('main');
+  document.getElementById('leaveButton').onclick = leaveMatch;
+}
+
+function updateModeButtons() {
+  for (const b of document.querySelectorAll('#menu .mode')) {
+    b.classList.toggle('selected', b.dataset.mode === menuMode);
+  }
+}
+
+const playerName = () => document.getElementById('nameInput').value.trim().slice(0, 16);
+
+// screen: 'main', 'search' or 'results'.
+function showMenu(screen) {
+  document.getElementById('menu').hidden = false;
+  document.getElementById('menuMain').hidden = screen !== 'main';
+  document.getElementById('menuSearch').hidden = screen !== 'search';
+  document.getElementById('menuResults').hidden = screen !== 'results';
+  if (screen !== 'search') {
+    clearInterval(searchTimer);
+    searchTimer = null;
+  }
+}
+
+function hideMenu() {
+  document.getElementById('menu').hidden = true;
+  clearInterval(searchTimer);
+  searchTimer = null;
+}
+
+function setServerStatus(text, canQueue) {
+  document.getElementById('serverStatus').textContent = text;
+  document.getElementById('findMatch').disabled = !canQueue;
+}
+
+function queue(mode) {
+  if (!socket) return;
+  menuMode = mode;
+  updateModeButtons();
+  socket.send(JSON.stringify({ t: 'queue', mode, name: playerName() }));
+  document.getElementById('searchTitle').textContent = `Finding a ${mode} match…`;
+  document.getElementById('searchDetail').textContent = '';
+  searchStart = performance.now();
+  const tick = () => {
+    const s = Math.floor((performance.now() - searchStart) / 1000);
+    document.getElementById('searchTime').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  };
+  tick();
+  showMenu('search');
+  searchTimer = setInterval(tick, 250);
+}
+
+function joinPrivate(lobby) {
+  socket.send(JSON.stringify({ t: 'join', lobby, mode: params.get('mode') || '1v1', name: playerName() }));
+}
+
+function showResults(msg) {
+  const won = msg.winner === msg.team;
+  document.getElementById('resultTitle').textContent = won ? 'Victory!' : 'Defeat';
+  document.getElementById('resultScore').textContent =
+    `${renderer.teamName(msg.winner)} wins ${Object.values(msg.scores).join(' – ')}`;
+  showMenu('results');
 }
 
 // A message over the game area, with buttons ([{ label, action }]).
@@ -77,81 +171,149 @@ function hideNotice() {
   document.getElementById('notice').hidden = true;
 }
 
-function startOffline(params) {
-  const mode = params.get('mode') || '1v1';
+// ---------------------------------------------------------------------------
+// Server connection
+
+// Open the connection to the game server. Rejects if there isn't one.
+function connect() {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+    const timer = setTimeout(() => { ws.close(); reject(new Error('no server')); }, 3000);
+    ws.onerror = () => { clearTimeout(timer); reject(new Error('no server')); };
+    ws.onopen = () => {
+      clearTimeout(timer);
+      socket = ws;
+      ws.onmessage = (e) => onMessage(JSON.parse(e.data));
+      ws.onclose = onConnectionLost;
+      resolve();
+    };
+  });
+}
+
+function onMessage(msg) {
+  switch (msg.t) {
+    case 'status': {
+      const s = msg.searching || {};
+      const looking = MENU_MODES.map((m) => `${s[m] || 0} looking for ${m}`).join(' · ');
+      setServerStatus(`Online · ${looking} · ${msg.playing} playing`, true);
+      break;
+    }
+    case 'queued':
+      document.getElementById('searchDetail').textContent =
+        `All lobbies are busy · you're #${msg.position} in line`;
+      break;
+    case 'welcome':
+      startOnline(msg);
+      break;
+    case 'full':
+      showMenu('main');
+      showNotice(msg.reason || 'That lobby is full.', [{ label: 'OK', action: hideNotice }]);
+      break;
+    case 'matchEnded':
+      if (!online) break;
+      stopGame();
+      showResults(msg);
+      break;
+    case 'error': // the server closed our match after a problem
+      if (!online) break;
+      stopGame();
+      showMenu('main');
+      showNotice(msg.message, [{ label: 'OK', action: hideNotice }]);
+      break;
+    default:
+      if (online) onServerMessage(msg); // state, active
+  }
+}
+
+function onConnectionLost() {
+  socket = null;
+  connectionLost = true;
+  if (online) {
+    showNotice('Lost the connection to the server.', [
+      { label: 'Reconnect', action: () => location.reload() },
+    ]);
+  } else {
+    setServerStatus('Lost the connection to the server · practice only', false);
+    if (!document.getElementById('menuSearch').hidden) showMenu('main');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Starting and stopping a match
+
+function startOffline(mode) {
+  online = false;
   game = Game.createMatch(TileMap.arena(), mode);
   localPlayerId = game.players.has(params.get('player')) ? params.get('player') : 'p1';
   game.humans = [localPlayerId];
 
   const ai = params.get('ai') || 'normal';
-  if (ai !== 'off') {
-    bots = [...game.players.keys()]
-      .filter((id) => id !== localPlayerId)
-      .map((id) => new Bot(game, id, ai));
-  }
-  setInfo(`Offline · ${MATCH_MODES[mode] ? mode : '1v1'} · you are ${localPlayerId}` +
+  bots = ai === 'off' ? [] : [...game.players.keys()]
+    .filter((id) => id !== localPlayerId)
+    .map((id) => new Bot(game, id, ai));
+  setInfo(`Practice · ${MATCH_MODES[mode] ? mode : '1v1'} · you are ${localPlayerId}` +
     (bots.length ? ` · AI: ${BOT_DIFFICULTY[ai] ? ai : 'normal'}` : ''));
   begin();
 }
 
-// Connect to the server and join a lobby. Rejects if there's no server.
-function startOnline(params) {
-  const lobby = params.get('lobby') || 'main';
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
-    const timer = setTimeout(() => { ws.close(); reject(new Error('no server')); }, 3000);
-    ws.onerror = () => { clearTimeout(timer); reject(new Error('no server')); };
+// The server put us in a match (msg is its welcome).
+function startOnline(msg) {
+  online = true;
+  bots = [];
+  game = Game.createMatch(TileMap.arena(), msg.mode);
+  game.authoritative = false; // the server decides hits, rounds and phases
+  game.loadSnapshot(msg.snap);
+  localPlayerId = msg.playerId;
+  waitingToPlay = !!msg.waiting;
+  // In a private lobby the match type is set by whoever made it.
+  const asked = params.get('mode');
+  const note = msg.lobby && asked && asked !== msg.mode ? ` (this lobby plays ${msg.mode}, not ${asked})` : '';
+  setInfo(`Online · ${msg.lobby ? `lobby "${msg.lobby}" · ` : ''}${msg.mode} · you are ${localPlayerId}${note}`);
+  begin();
+  if (waitingToPlay) renderer.setMessage('Match in progress · you join at the start of the next round');
+}
 
-    ws.onopen = () => ws.send(JSON.stringify({
-      t: 'join', lobby, mode: params.get('mode') || '1v1', name: params.get('name') || '',
-    }));
-
-    ws.onmessage = (e) => {
-      const msg = JSON.parse(e.data);
-      if (msg.t === 'full') {
-        clearTimeout(timer);
-        const err = new Error(msg.reason || `Lobby "${lobby}" is full.`);
-        err.full = true;
-        reject(err);
-      } else if (msg.t === 'welcome') {
-        clearTimeout(timer);
-        socket = ws;
-        game = Game.createMatch(TileMap.arena(), msg.mode);
-        game.authoritative = false; // the server decides hits, rounds and phases
-        game.loadSnapshot(msg.snap);
-        localPlayerId = msg.playerId;
-        waitingToPlay = !!msg.waiting;
-        ws.onmessage = (ev) => onServerMessage(JSON.parse(ev.data));
-        ws.onclose = onConnectionLost;
-        // The lobby's match type is set by whoever made it.
-        const asked = params.get('mode');
-        const note = asked && asked !== msg.mode ? ` (this lobby plays ${msg.mode}, not ${asked})` : '';
-        setInfo(`Online · lobby "${msg.lobby}" · ${msg.mode} · you are ${localPlayerId}${note}`);
-        begin();
-        if (waitingToPlay) renderer.setMessage('Match in progress · you join at the start of the next round');
-        resolve();
-      }
-    };
+function begin() {
+  hideMenu();
+  hideNotice();
+  if (document.activeElement) document.activeElement.blur(); // so Space doesn't press a menu button
+  input.consumeClicks();
+  input.consumeSmash();
+  clientStep = 0;
+  unacked = [];
+  accumulator = 0;
+  lastMoveKey = '';
+  renderer = new Renderer(document.getElementById('game'), game, localPlayerId);
+  document.getElementById('leaveButton').hidden = false;
+  const id = ++loopId;
+  requestAnimationFrame((t) => {
+    lastFrameMs = t;
+    requestAnimationFrame((now) => gameLoop(now, id));
   });
 }
 
-function onConnectionLost() {
-  if (connectionLost) return;
-  connectionLost = true;
-  showNotice(serverError || 'Lost the connection to the server.', [
-    { label: 'Reconnect', action: () => location.reload() },
-  ]);
+function stopGame() {
+  loopId++; // the running loop sees this and stops
+  online = false;
+  waitingToPlay = false;
+  bots = [];
+  document.getElementById('leaveButton').hidden = true;
 }
+
+function leaveMatch() {
+  if (online && socket) socket.send(JSON.stringify({ t: 'leave' }));
+  stopGame();
+  showMenu('main');
+}
+
+// ---------------------------------------------------------------------------
+// Playing
 
 function onServerMessage(msg) {
   if (msg.t === 'active') { // the round we were waiting out is over: our character is ours now
     waitingToPlay = false;
     lastMoveKey = ''; // send the keys held right now
     renderer.setMessage(null);
-    return;
-  }
-  if (msg.t === 'error') {
-    serverError = msg.message;
     return;
   }
   if (msg.t !== 'state') return;
@@ -203,20 +365,11 @@ function reconcile(ack, snapTick) {
   }
 }
 
-function begin() {
-  const canvas = document.getElementById('game');
-  renderer = new Renderer(canvas, game, localPlayerId);
-  input = new Input(canvas);
-  requestAnimationFrame((t) => {
-    lastFrameMs = t;
-    requestAnimationFrame(gameLoop);
-  });
-}
-
-function gameLoop(nowMs) {
+function gameLoop(nowMs, id) {
+  if (id !== loopId) return; // this match was left or ended
   // Online, keep up with real time through longer stalls (e.g. a background
   // tab), so our step count stays in line with the server's.
-  const frameDt = Math.min((nowMs - lastFrameMs) / 1000, socket ? MAX_ONLINE_FRAME_TIME : MAX_FRAME_TIME);
+  const frameDt = Math.min((nowMs - lastFrameMs) / 1000, online ? MAX_ONLINE_FRAME_TIME : MAX_FRAME_TIME);
   lastFrameMs = nowMs;
 
   sendLocalCommands();
@@ -224,7 +377,7 @@ function gameLoop(nowMs) {
   // Fixed-step simulation: the same steps happen no matter the frame rate.
   // Online, this only predicts movement between server updates (and stops
   // when the connection is gone, instead of everyone walking on forever).
-  if (!connectionLost) accumulator += frameDt;
+  if (!(online && connectionLost)) accumulator += frameDt;
   while (accumulator >= SIM_DT) {
     for (const bot of bots) bot.think();
     if (game.step()) renderer.dirty = true;
@@ -233,19 +386,19 @@ function gameLoop(nowMs) {
   }
 
   const localEvents = game.drainEvents();
-  if (!socket) renderer.addEvents(localEvents, nowMs); // online, events come from the server
+  if (!online) renderer.addEvents(localEvents, nowMs); // online, events come from the server
   renderer.update(frameDt, nowMs);
   renderer.render(nowMs);
   updateHud(frameDt);
 
-  requestAnimationFrame(gameLoop);
+  requestAnimationFrame((now) => gameLoop(now, id));
 }
 
 // Everything the local player does becomes a command. Online it goes to the
 // server, and is also applied locally so your own movement feels instant.
 function sendCommand(command) {
-  if (waitingToPlay || connectionLost) return; // a bot is still playing our character
-  if (socket && socket.readyState === WebSocket.OPEN) {
+  if (online && (waitingToPlay || connectionLost)) return; // a bot is still playing our character
+  if (online && socket && socket.readyState === WebSocket.OPEN) {
     // Queued now, so it's applied in step number `clientStep`.
     const entry = { seq: ++commandSeq, step: clientStep, cmd: command };
     unacked.push(entry);
@@ -291,7 +444,7 @@ function updateHud(dt) {
   const fps = Math.round(fpsAccumulator.frames / fpsAccumulator.time);
   fpsAccumulator = { frames: 0, time: 0 };
   const me = game.players.get(localPlayerId);
-  document.getElementById('fps').textContent = connectionLost ? 'Disconnected' : `${fps} fps`;
+  document.getElementById('fps').textContent = online && connectionLost ? 'Disconnected' : `${fps} fps`;
   document.getElementById('position').textContent =
     `x ${me.x.toFixed(1)}  y ${me.y.toFixed(1)}  z ${me.z.toFixed(1)}`;
   document.getElementById('players').innerHTML = [...game.players.values()]

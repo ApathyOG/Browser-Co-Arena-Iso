@@ -25,6 +25,33 @@
         </div>
         <div id="worldWrapper">
             <canvas id="game" width="2160" height="1440"></canvas>
+            <div id="menu" hidden>
+                <div id="menuMain" class="screen">
+                    <h2>Isometric Arena</h2>
+                    <label class="field">Name
+                        <input id="nameInput" maxlength="16" placeholder="Player" autocomplete="off">
+                    </label>
+                    <div class="modes">
+                        <button class="mode" data-mode="1v1">1v1</button>
+                        <button class="mode" data-mode="2v2">2v2</button>
+                    </div>
+                    <button id="findMatch" class="primary">Find match</button>
+                    <button id="practice">Practice vs bots</button>
+                    <p id="serverStatus">Connecting to the server…</p>
+                </div>
+                <div id="menuSearch" class="screen" hidden>
+                    <h2 id="searchTitle">Finding a match…</h2>
+                    <p id="searchTime">0:00</p>
+                    <p id="searchDetail"></p>
+                    <button id="cancelSearch">Cancel</button>
+                </div>
+                <div id="menuResults" class="screen" hidden>
+                    <h2 id="resultTitle"></h2>
+                    <p id="resultScore"></p>
+                    <button id="queueAgain" class="primary">Queue again</button>
+                    <button id="backToMenu">Back to menu</button>
+                </div>
+            </div>
             <div id="notice" hidden>
                 <p id="noticeText"></p>
                 <div id="noticeButtons"></div>
@@ -32,6 +59,7 @@
         </div>
         <div id="sidebarRight" class="panel">
             <h2 id="fps"></h2>
+            <button id="leaveButton" hidden>Leave match</button>
             <p id="match"></p>
             <p id="score"></p>
             <p id="position"></p>

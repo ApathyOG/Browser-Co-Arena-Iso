@@ -10,6 +10,7 @@ class Input {
     // letter they type, so "WASD" is the same four keys on AZERTY, Dvorak etc.
     const GAME_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space'];
     window.addEventListener('keydown', (e) => {
+      if (e.target.closest && e.target.closest('input, textarea, button')) return; // typing a name etc.
       if (GAME_KEYS.includes(e.code)) e.preventDefault();
       if (e.code === 'Space' && !e.repeat) this.smashQueued = true;
       this.keys.add(e.code);

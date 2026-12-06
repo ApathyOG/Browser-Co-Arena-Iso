@@ -41,6 +41,12 @@ class WebSocketConnection extends EventEmitter {
     socket.setNoDelay(true);
     socket.on('data', (chunk) => this.onData(chunk));
     socket.on('close', () => this.finish());
+    // The other side hung up without a WebSocket goodbye (browser crashed,
+    // process killed): close our side too, instead of waiting for the heartbeat.
+    socket.on('end', () => {
+      socket.end();
+      this.finish();
+    });
     socket.on('error', () => this.finish());
     this.heartbeat = setInterval(() => {
       if (Date.now() - this.lastHeard > DEAD_AFTER_MS) {

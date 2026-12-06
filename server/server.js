@@ -5,9 +5,11 @@
 // - Runs the real (authoritative) game for each lobby, using the very same
 //   Map.js / Components.js / Game.js / Bot.js the browser uses.
 //
-// A lobby starts full of bots. Each person who joins takes over a bot (if a
-// round is being played, at the end of that round; they watch until then).
-// Clients send commands; the server sends back state snapshots and events.
+// Players open the page, pick 1v1 or 2v2 in the menu and queue; the
+// matchmaker (Matchmaker.js) puts them in a public lobby. A ?lobby=name link
+// joins a private lobby instead. A lobby (Lobby.js) starts full of bots, and
+// each person who joins takes over one. Clients send commands; the server
+// sends back state snapshots and events.
 //
 // Settings (environment variables):
 //   PORT  default 8124
@@ -15,8 +17,8 @@
 //         machines on your network join.
 //   LAG_MS  for testing: pretend every message takes this long to arrive
 //           (each way), to see how the game plays over a slow connection.
-//   MAX_LOBBIES       lobbies running at once (default 50); past that, joining
-//                     a new lobby is refused (existing ones can still be joined)
+//   MAX_LOBBIES       lobbies running at once (default 50); past that, people
+//                     queueing wait in line, and new private lobbies are refused
 //   MAX_CONNECTIONS   players connected at once (default 400)
 //   MAX_PER_ADDRESS   connections from one IP address (default 8)
 //   TRUST_PROXY=1     behind a hosting platform's proxy: take the player's
@@ -33,13 +35,14 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { WebSocketConnection, acceptWebSocket } = require('./websocket');
+const { acceptWebSocket } = require('./websocket');
+const { Lobby } = require('./Lobby');
+const { Matchmaker } = require('./Matchmaker');
 
 const PORT = Number(process.env.PORT) || 8124;
 const HOST = process.env.HOST || '127.0.0.1';
 const ROOT = path.resolve(__dirname, '..');
 const REAL_ROOT = fs.realpathSync.native(ROOT);
-const SNAPSHOT_EVERY = 3;  // simulation steps between snapshots (60 Hz / 3 = 20 per second)
 const MAX_NAME = 16;
 const LAG_MS = Math.max(0, Number(process.env.LAG_MS) || 0);
 const MAX_LOBBIES = Number(process.env.MAX_LOBBIES) || 50;
@@ -65,187 +68,75 @@ const sim = vm.runInNewContext(
 );
 
 // ---------------------------------------------------------------------------
-// Lobbies
+// Lobbies: private ones by name (?lobby=name links), public ones made by the
+// matchmaker. MAX_LOBBIES counts both.
 
-const lobbies = new Map(); // name -> Lobby
+const privateLobbies = new Map(); // name -> Lobby
+const publicLobbies = new Set();
+let publicCount = 0;
 
-class Lobby {
-  constructor(name, mode) {
-    this.name = name;
-    this.mode = sim.MATCH_MODES[mode] ? mode : '1v1';
-    this.game = sim.Game.createMatch(sim.TileMap.arena(), this.mode);
-    this.game.allJoined = false;
-    this.clients = new Map(); // playerId -> connection
-    this.bots = new Map();    // playerId -> Bot
-    this.waiting = new Map(); // playerId -> name: joined mid-round, their bot plays until the round ends
-    this.acks = {};           // playerId -> { seq, offset } (see the top of this file)
-    for (const id of this.game.players.keys()) this.bots.set(id, new sim.Bot(this.game, id));
-
-    this.lastTime = performance.now();
-    this.accumulator = 0;
-    this.stepsSinceSnapshot = 0;
-    this.outbox = []; // events since the last snapshot
-    this.closed = false;
-    this.timer = setInterval(() => this.safeTick(), 1000 / sim.SIM_RATE / 2);
-    console.log(`lobby "${name}" created (${this.mode})`);
-  }
-
-  // Give a newcomer the place of a bot, on the team with the fewest people.
-  // In the middle of a round the bot keeps fighting until the round is over
-  // (so nobody takes over a half-dead character); the newcomer watches until then.
-  join(conn, name) {
-    const humansOnTeam = (team) =>
-      [...this.clients.keys()].filter((id) => this.game.players.get(id).team === team).length;
-    const free = [...this.bots.keys()].filter((id) => !this.waiting.has(id)).map((id) => this.game.players.get(id));
-    if (!free.length) return null;
-    free.sort((a, b) => humansOnTeam(a.team) - humansOnTeam(b.team) || a.team - b.team);
-    const player = free[0];
-
-    this.clients.set(player.id, conn);
-    this.waiting.set(player.id, name || player.id);
-    if (!this.roundInProgress()) this.takeOver(player.id);
-    else console.log(`lobby "${this.name}": ${name || player.id} joined as ${player.id}, playing from the next round`);
-    this.updateJoined();
-    return player.id;
-  }
-
-  roundInProgress() {
-    return this.game.phase === 'match' && this.game.roundOverTick === null;
-  }
-
-  // A waiting newcomer replaces their bot.
-  takeOver(playerId) {
-    const player = this.game.players.get(playerId);
-    player.name = this.waiting.get(playerId);
-    this.waiting.delete(playerId);
-    this.bots.delete(playerId);
-    player.setInputDirection(0, 0);
-    player.target = null;
-    player.pendingSlash = null;
-    player.pendingSmash = false;
-    this.updateJoined();
-    console.log(`lobby "${this.name}": ${player.name} joined as ${player.id}`);
-  }
-
-  isWaiting(playerId) {
-    return this.waiting.has(playerId);
-  }
-
-  // A bot takes over when someone leaves.
-  leave(playerId) {
-    if (this.closed || !this.clients.delete(playerId)) return;
-    delete this.acks[playerId];
-    if (this.waiting.delete(playerId)) { // never took over: their bot is still playing
-      this.updateJoined();
-      console.log(`lobby "${this.name}": ${playerId} left before playing`);
-      if (!this.clients.size) this.close();
-      return;
-    }
-    const player = this.game.players.get(playerId);
-    player.name = playerId;
-    player.setInputDirection(0, 0);
-    this.bots.set(playerId, new sim.Bot(this.game, playerId));
-    this.updateJoined();
-    console.log(`lobby "${this.name}": ${playerId} left`);
-    if (!this.clients.size) this.close();
-  }
-
-  updateJoined() {
-    this.game.humans = [...this.clients.keys()].filter((id) => !this.waiting.has(id));
-    this.game.allJoined = this.clients.size === this.game.players.size;
-  }
-
-  // What one player gets sent. Hidden from everyone else: where their queued
-  // slash is aimed and whether a smash is queued (a modified client could
-  // show it before it happens), and the damage of hits waiting for someone
-  // to land (the rolls aren't sent before they happen).
-  snapshotFor(playerId, snap = this.game.snapshot()) {
-    return {
-      ...snap,
-      players: snap.players.map((p) => p.id === playerId
-        ? { ...p, pendingHits: [] }
-        : { ...p, pendingHits: [], pendingSlash: null, pendingSmash: false }),
-    };
-  }
-
-  // seq: the client's command number; step: the client step it applied it in.
-  // Queued commands are applied in the step numbered game.tick, so the
-  // difference is how far the server's step count is ahead of this client's.
-  command(playerId, cmd, seq, step) {
-    if (this.closed || !this.clients.has(playerId) || this.waiting.has(playerId)) return;
-    this.game.queueCommand(playerId, cmd);
-    if (Number.isSafeInteger(seq) && Number.isSafeInteger(step)) {
-      this.acks[playerId] = { seq, offset: this.game.tick - step };
-    }
-  }
-
-  // A bug in one match must not take down the whole server (every other
-  // lobby with it): if this lobby's update throws, end just this lobby.
-  safeTick() {
-    try {
-      this.tick();
-    } catch (err) {
-      console.error(`lobby "${this.name}" crashed and was closed:`, err);
-      this.broadcast({ t: 'error', message: 'The match hit a problem and was closed.' });
-      this.close();
-    }
-  }
-
-  tick() {
-    const now = performance.now();
-    this.accumulator += Math.min(now - this.lastTime, 250);
-    this.lastTime = now;
-    const stepMs = 1000 / sim.SIM_RATE;
-    while (this.accumulator >= stepMs) {
-      this.accumulator -= stepMs;
-      for (const bot of this.bots.values()) bot.think();
-      this.game.step();
-      this.outbox.push(...this.game.drainEvents());
-      if (++this.stepsSinceSnapshot >= SNAPSHOT_EVERY) {
-        this.stepsSinceSnapshot = 0;
-        const snap = this.game.snapshot();
-        for (const [id, conn] of this.clients) {
-          const data = JSON.stringify({ t: 'state', snap: this.snapshotFor(id, snap), events: this.outbox, acks: this.acks });
-          delayed(() => conn.send(data));
-        }
-        this.outbox = [];
-      }
-      // Between rounds, newcomers who were watching take over their bots.
-      if (this.waiting.size && !this.roundInProgress()) {
-        for (const id of [...this.waiting.keys()]) {
-          this.takeOver(id);
-          const conn = this.clients.get(id);
-          delayed(() => conn.send(JSON.stringify({ t: 'active' })));
-        }
-      }
-    }
-  }
-
-  broadcast(msg) {
-    const data = JSON.stringify(msg);
-    for (const conn of this.clients.values()) delayed(() => conn.send(data));
-  }
-
-  close() {
-    if (this.closed) return;
-    this.closed = true;
-    clearInterval(this.timer);
-    if (lobbies.get(this.name) === this) lobbies.delete(this.name);
-    // Anyone still here is disconnected (after any last message is sent).
-    for (const conn of this.clients.values()) delayed(() => conn.close(1011));
-    this.clients.clear();
-    console.log(`lobby "${this.name}" closed`);
-  }
+function lobbyCount() {
+  return privateLobbies.size + publicLobbies.size;
 }
 
+function makeLobby({ name, mode, isPublic }) {
+  return new Lobby({
+    name, mode, isPublic, sim, delayed,
+    onClose: (lobby) => {
+      if (privateLobbies.get(lobby.name) === lobby) privateLobbies.delete(lobby.name);
+      publicLobbies.delete(lobby);
+      matchmaker.pump(); // there may be room now for people waiting in line
+    },
+  });
+}
+
+const matchmaker = new Matchmaker({
+  publicLobbies: () => [...publicLobbies],
+  hasRoom: () => lobbyCount() < MAX_LOBBIES,
+  createLobby: (mode) => {
+    const lobby = makeLobby({ name: `match-${++publicCount}`, mode, isPublic: true });
+    publicLobbies.add(lobby);
+    return lobby;
+  },
+});
+
+// Anything that frees a place (a countdown called off, a lobby closing) is
+// picked up here too, a little later at worst.
+setInterval(() => matchmaker.pump(), 1000);
+
 // ---------------------------------------------------------------------------
-// Connections
+// Connections. Each one is a "session" for as long as the page is open: it
+// can sit in the menu, wait in the queue, play, and go back to the menu.
+
+const sessions = new Set();
+
+// Everyone in the menu or the queue sees how many people are looking for a match.
+function statusMessage() {
+  let playing = 0;
+  for (const lobby of [...publicLobbies, ...privateLobbies.values()]) playing += lobby.humanCount();
+  return { t: 'status', searching: matchmaker.searching(), playing };
+}
+setInterval(() => {
+  const data = JSON.stringify(statusMessage());
+  for (const session of sessions) if (!session.lobby) session.send(data);
+}, 2000);
+
+const cleanName = (name) => String(name || '').replace(/[^\w \-]/g, '').trim().slice(0, MAX_NAME);
 
 function handleConnection(conn) {
-  let lobby = null;
-  let playerId = null;
-
-  const send = (msg) => delayed(() => conn.send(JSON.stringify(msg)));
+  const session = {
+    name: '',
+    lobby: null,      // the Lobby they're in, if any
+    playerId: null,   // their character in it
+    queuedMode: null, // set while waiting in line (see Matchmaker.js)
+    // Send a message (an object, or an already-made JSON string).
+    send(msg) {
+      const data = typeof msg === 'string' ? msg : JSON.stringify(msg);
+      delayed(() => conn.send(data));
+    },
+  };
+  sessions.add(session);
+  session.send(statusMessage());
   let windowStart = Date.now(), messagesInWindow = 0;
 
   conn.on('message', (text) => {
@@ -267,41 +158,54 @@ function handleConnection(conn) {
     });
   });
 
+  // Messages from the browser:
+  //   { t: 'queue', mode, name }   find a match ('1v1' or '2v2')
+  //   { t: 'cancelQueue' }         stop waiting in line
+  //   { t: 'join', lobby, mode, name }  join a private lobby by name
+  //   { t: 'leave' }               leave the current match, back to the menu
+  //   { t: 'cmd', cmd, seq, step } a game command (see Game.js)
   function onMessage(text) {
+    if (conn.closed) return;
     let msg;
     try { msg = JSON.parse(text); } catch { return; }
     if (!msg || typeof msg !== 'object') return;
+    const busy = session.lobby || session.queuedMode;
 
-    if (msg.t === 'join' && !lobby && !conn.closed) {
+    if (msg.t === 'queue' && !busy) {
+      session.name = cleanName(msg.name);
+      if (!matchmaker.enqueue(session, String(msg.mode))) {
+        session.send({ t: 'full', reason: 'That match type is not available.' });
+      }
+    } else if (msg.t === 'cancelQueue') {
+      matchmaker.cancel(session);
+    } else if (msg.t === 'join' && !busy) {
       const lobbyName = String(msg.lobby || 'main').slice(0, 32);
-      const name = String(msg.name || '').replace(/[^\w \-]/g, '').slice(0, MAX_NAME);
-      if (!lobbies.has(lobbyName) && lobbies.size >= MAX_LOBBIES) {
-        send({ t: 'full', lobby: lobbyName, reason: 'The server is busy. Try again soon.' });
-        delayed(() => conn.close());
-        return;
+      session.name = cleanName(msg.name);
+      let lobby = privateLobbies.get(lobbyName);
+      if (!lobby) {
+        if (lobbyCount() >= MAX_LOBBIES) {
+          session.send({ t: 'full', lobby: lobbyName, reason: 'The server is busy. Try again soon.' });
+          return;
+        }
+        lobby = makeLobby({ name: lobbyName, mode: String(msg.mode || '1v1'), isPublic: false });
+        privateLobbies.set(lobbyName, lobby);
       }
-      lobby = lobbies.get(lobbyName) || new Lobby(lobbyName, String(msg.mode || '1v1'));
-      lobbies.set(lobbyName, lobby);
-      playerId = lobby.join(conn, name);
-      if (!playerId) {
-        send({ t: 'full', lobby: lobbyName, reason: `Lobby "${lobbyName}" is full.` });
-        lobby = null;
-        delayed(() => conn.close());
-        return;
+      if (!lobby.join(session)) {
+        session.send({ t: 'full', lobby: lobbyName, reason: `Lobby "${lobbyName}" is full.` });
       }
-      send({
-        t: 'welcome', playerId, lobby: lobbyName, mode: lobby.mode,
-        waiting: lobby.isWaiting(playerId), // joined mid-round: watching until it ends
-        snap: lobby.snapshotFor(playerId),
-      });
-    } else if (msg.t === 'cmd' && lobby) {
-      lobby.command(playerId, msg.cmd, msg.seq, msg.step);
+    } else if (msg.t === 'leave') {
+      if (session.lobby) session.lobby.leave(session);
+      matchmaker.pump(); // their place may be open for someone in line
+    } else if (msg.t === 'cmd' && session.lobby) {
+      session.lobby.command(session, msg.cmd, msg.seq, msg.step);
     }
   }
 
   conn.on('close', () => delayed(() => {
-    if (lobby) lobby.leave(playerId);
-    lobby = null;
+    sessions.delete(session);
+    matchmaker.cancel(session);
+    if (session.lobby) session.lobby.leave(session);
+    matchmaker.pump();
   }));
 }
 
