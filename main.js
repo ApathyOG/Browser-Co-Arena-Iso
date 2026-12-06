@@ -508,8 +508,6 @@ function setInfo(text) {
   document.getElementById('match').textContent = text;
 }
 
-const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-
 function updateHud(dt) {
   fpsAccumulator.frames++;
   fpsAccumulator.time += dt;
@@ -520,14 +518,27 @@ function updateHud(dt) {
   document.getElementById('fps').textContent = online && connectionLost ? 'Disconnected' : `${fps} fps`;
   document.getElementById('position').textContent =
     `x ${me.x.toFixed(1)}  y ${me.y.toFixed(1)}  z ${me.z.toFixed(1)}`;
-  document.getElementById('players').innerHTML = [...game.players.values()]
-    .map((p) => {
-      const name = escapeHtml(p.name);
-      return `<li>${p.id === localPlayerId ? `<b>${name}</b>` : name}`
-        + (game.humans.includes(p.id) ? '' : ' [AI]')
-        + ` (${renderer.teamName(p.team)}): ${p.knockedOut ? 'KO' : p.health}</li>`;
-    })
-    .join('');
+  // Built with the DOM so the health bars' widths can be set without inline
+  // style attributes, which the page's content security policy blocks.
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  };
+  document.getElementById('players').replaceChildren(...[...game.players.values()].map((p) => {
+    const team = `team-${p.team % 4}`;
+    const li = el('li', [p.id === localPlayerId && 'me', p.knockedOut && 'ko'].filter(Boolean).join(' '));
+    li.title = `${p.name} (${renderer.teamName(p.team)})`;
+    const name = el('span', 'name', p.name);
+    if (!game.humans.includes(p.id)) name.append(el('span', 'tag', 'AI'));
+    const bar = el('span', 'bar');
+    const fill = el('span', team);
+    fill.style.width = `${Math.max(0, Math.min(100, (p.health / (p.maxHealth || 8000)) * 100))}%`;
+    bar.append(fill);
+    li.append(el('span', `dot ${team}`), name, el('span', 'hp', p.knockedOut ? 'KO' : String(p.health)), bar);
+    return li;
+  }));
   const phase = { waiting: 'Lobby', countdown: 'Starting', match: `Round ${game.round}`, matchOver: 'Match over' }[game.phase];
   document.getElementById('score').textContent = `${phase} · ` +
     Object.entries(game.scores).map(([team, s]) => `${renderer.teamName(+team)} ${s}`).join(' – ');

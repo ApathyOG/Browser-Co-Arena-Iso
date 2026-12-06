@@ -1,29 +1,46 @@
 <!doctype html>
-<html>
+<html lang="en">
 
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Isometric Arena</title>
     <link rel="stylesheet" href="style.css">
 </head>
 
 <body>
-    <header>
-        <h1>Its got isometrics, the fuck else you want?</h1>
+    <header class="topbar">
+        <div class="brand">
+            <span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>
+            <div>
+                <span class="wordmark">Isometric Arena</span>
+                <span class="tagline">Its got isometrics, the fuck else you want?</span>
+            </div>
+        </div>
+        <nav class="links">
+            <a href="https://github.com/ApathyOG/Browser-Co-Arena-Iso" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </nav>
     </header>
 
-    <div id="wrapper">
-        <div id="sidebarLeft" class="panel">
+    <main id="wrapper">
+        <aside id="sidebarLeft" class="panel">
             <h2>Controls</h2>
-            <ul>
-                <li><b>WASD</b> move</li>
-                <li><b>Space</b> smash the ground (where you land, if mid-leap)</li>
-                <li><b>Click</b> walk to tile</li>
-                <li><b>Ctrl+click</b> leap (up to 12 tiles)</li>
-                <li><b>Right-click</b> slash</li>
+            <ul class="controls">
+                <li><span class="keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>Move</span></li>
+                <li><span class="keys"><kbd class="wide">Space</kbd></span><span>Smash the ground (where you land, if mid-leap)</span></li>
+                <li><span class="keys"><kbd>Click</kbd></span><span>Walk to a tile</span></li>
+                <li><span class="keys"><kbd>Ctrl</kbd>+<kbd>Click</kbd></span><span>Leap, up to 12 tiles</span></li>
+                <li><span class="keys"><kbd>Right-click</kbd></span><span>Slash</span></li>
             </ul>
-        </div>
-        <div id="worldWrapper">
+            <h2>Map</h2>
+            <ul class="legend">
+                <li><span class="swatch blue"></span>Blue platform</li>
+                <li><span class="swatch red"></span>Red platform</li>
+                <li><span class="swatch column"></span>Columns block attacks</li>
+            </ul>
+        </aside>
+
+        <section id="worldWrapper">
             <canvas id="game" width="2160" height="1440"></canvas>
             <div id="menu" hidden>
                 <div id="menuMain" class="screen">
@@ -56,17 +73,25 @@
                 <p id="noticeText"></p>
                 <div id="noticeButtons"></div>
             </div>
-        </div>
-        <div id="sidebarRight" class="panel">
-            <h2 id="fps"></h2>
-            <button id="leaveButton" hidden>Leave match</button>
+        </section>
+
+        <aside id="sidebarRight" class="panel">
+            <h2>Match</h2>
             <p id="match"></p>
             <p id="score"></p>
-            <p id="position"></p>
+            <button id="leaveButton" hidden>Leave match</button>
             <h2>Players</h2>
             <ul id="players"></ul>
-        </div>
-    </div>
+            <div class="stats">
+                <span id="fps"></span>
+                <span id="position"></span>
+            </div>
+        </aside>
+    </main>
+
+    <footer class="footer">
+        Rendered with <a href="https://github.com/jdan/isomer" target="_blank" rel="noopener noreferrer">Isomer</a>
+    </footer>
 
     <script src="./isomer/dist/isomer.js"></script>
     <script src="Util.js"></script>

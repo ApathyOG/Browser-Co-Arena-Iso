@@ -1,150 +1,297 @@
-#world {
-  /*display: block;
-  position: absolute;*/
-  position: absolute;
-  width: auto;
-  height: auto;
-  z-index: 3;
-  width: 1080px;
-  height: 720px;
-  pointer-events: none;
+/* Isometric Arena: page around the game. Dark, clean, one accent colour. */
+:root {
+  --bg: #0b0d12;
+  --surface: #12151d;
+  --surface-2: #181c26;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text: #e8eaf0;
+  --muted: #8d95a8;
+  --accent: #ff5b3a;
+  --accent-hover: #ff7354;
+  --blue: #4d7fe0;
+  --red: #e0493f;
+  --green: #3fa35a;
+  --gold: #d9a52b;
+  --radius: 14px;
+  --font: Inter, "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
 }
-#effects{
-  position: absolute;
-  width: auto;
-  height: auto;
-  z-index: 2;
-  width: 1080px;
-  height: 720px;
-  pointer-events: none;
+
+* { box-sizing: border-box; }
+
+html, body { margin: 0; }
+
+body {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background:
+    radial-gradient(1200px 600px at 50% -10%, rgba(255, 91, 58, 0.10), transparent 70%),
+    radial-gradient(900px 500px at 100% 100%, rgba(77, 127, 224, 0.08), transparent 70%),
+    var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
 }
-#background {
-  position: absolute;
-  width: auto;
-  height: auto; 
-  z-index: 1;
-  width: 1080px;
-  height: 720px;
-  pointer-events: none;
-  background-color: rgb(60, 0, 0);
+
+a { color: var(--text); text-decoration: none; }
+a:hover { color: var(--accent-hover); }
+
+/* ---- Top bar ---------------------------------------------------------- */
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 28px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(11, 13, 18, 0.7);
+  backdrop-filter: blur(10px);
+  position: sticky;
+  top: 0;
+  z-index: 10;
 }
-#clickField{
-  position: absolute;
-  width: auto;
-  height: auto;
-  background-color: whitesmoke;
-  z-index: 0;
-  width: 1080px;
-  height: 720px;
+.brand { display: flex; align-items: center; gap: 12px; }
+.wordmark { display: block; font-weight: 700; font-size: 17px; letter-spacing: -0.01em; }
+.tagline { display: block; color: var(--muted); font-size: 12px; }
+
+/* An isometric cube, drawn with three rhombi. */
+.logo { position: relative; width: 30px; height: 34px; flex: none; }
+.logo i { position: absolute; }
+.logo i:nth-child(1) { left: 0; top: 0; width: 30px; height: 34px; background: var(--accent);
+  clip-path: polygon(50% 0, 100% 25%, 50% 50%, 0 25%); }
+.logo i:nth-child(2) { left: 0; top: 8.5px; width: 15px; height: 25.5px; background: #b23a22;
+  clip-path: polygon(0 0, 100% 33.3%, 100% 100%, 0 66.6%); }
+.logo i:nth-child(3) { left: 15px; top: 8.5px; width: 15px; height: 25.5px; background: #d94a2c;
+  clip-path: polygon(0 33.3%, 100% 0, 100% 66.6%, 0 100%); }
+
+.links a {
+  padding: 7px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  transition: border-color 0.15s, color 0.15s;
+}
+.links a:hover { border-color: var(--accent); }
+
+/* ---- Layout ----------------------------------------------------------- */
+#wrapper {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1080px) 260px;
+  justify-content: center;
+  align-items: start;
+  gap: 20px;
+  padding: 24px 28px;
+}
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 18px;
+}
+.panel h2 {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.panel h2:not(:first-child) { margin-top: 22px; }
+.panel ul { list-style: none; margin: 0; padding: 0; }
+.panel p { margin: 0 0 4px; }
+
+/* Controls */
+.controls li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 13px;
+}
+.controls li:first-child { border-top: none; padding-top: 0; }
+.keys { display: flex; align-items: center; gap: 4px; color: var(--muted); }
+kbd {
+  display: inline-block;
+  min-width: 24px;
+  padding: 2px 7px;
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+}
+kbd.wide { min-width: 64px; }
+
+.legend li { display: flex; align-items: center; gap: 10px; padding: 4px 0; color: var(--muted); font-size: 13px; }
+.swatch { width: 12px; height: 12px; border-radius: 3px; flex: none; }
+.swatch.blue { background: rgb(40, 90, 150); }
+.swatch.red { background: rgb(160, 40, 35); }
+.swatch.column { background: rgb(150, 140, 125); }
+
+/* ---- The game --------------------------------------------------------- */
+#worldWrapper {
+  position: relative;
+  border-radius: var(--radius);
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 91, 58, 0.06);
 }
 #game {
   display: block;
-  width: 1080px;
-  height: 720px;
-  background-color: rgb(60, 0, 0);
+  width: 100%;
+  height: auto;
+  aspect-ratio: 3 / 2;
+  background: radial-gradient(circle at 50% 45%, #2a1714 0%, #170c0b 60%, #0f0808 100%);
   cursor: crosshair;
 }
-.panel {
-  color: rgb(230, 220, 210);
-  font-family: sans-serif;
-  padding: 0 12px;
+
+/* ---- Match panel ------------------------------------------------------ */
+#match { font-weight: 600; }
+#score { color: var(--muted); font-variant-numeric: tabular-nums; }
+
+#players li {
+  display: grid;
+  grid-template-columns: 10px 1fr auto;
+  grid-template-rows: auto 4px;
+  column-gap: 10px;
+  row-gap: 6px;
+  align-items: center;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
 }
-.panel ul {
-  list-style: none;
-  padding: 0;
-  line-height: 1.8;
+#players li:first-child { border-top: none; padding-top: 0; }
+#players .dot { width: 10px; height: 10px; border-radius: 50%; }
+#players .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#players .me .name { font-weight: 700; }
+#players .tag {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
 }
-/* The menu before a match: over the game area. */
+#players .hp { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+#players .bar { grid-column: 2 / 4; height: 4px; border-radius: 2px; background: var(--surface-2); overflow: hidden; }
+#players .bar span { display: block; height: 100%; border-radius: 2px; transition: width 0.2s; }
+#players .ko { opacity: 0.45; }
+.team-0 { background: var(--blue); }
+.team-1 { background: var(--red); }
+.team-2 { background: var(--green); }
+.team-3 { background: var(--gold); }
+
+.stats {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 18px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Buttons and inputs ----------------------------------------------- */
+button {
+  font-family: var(--font);
+  font-size: 14px;
+  font-weight: 600;
+  padding: 10px 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, transform 0.05s;
+}
+button:hover:not(:disabled) { background: #212736; border-color: rgba(255, 255, 255, 0.24); }
+button:active:not(:disabled) { transform: translateY(1px); }
+button:disabled { opacity: 0.4; cursor: default; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+#leaveButton { width: 100%; margin-top: 12px; }
+#leaveButton:hover { border-color: var(--red); color: #ffb3ad; }
+
+/* ---- Menu over the game ----------------------------------------------- */
 #menu {
   position: absolute;
   inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(20, 8, 4, 0.82);
-  color: #fff;
-  font-family: sans-serif;
+  background: rgba(8, 9, 13, 0.6);
+  backdrop-filter: blur(6px);
 }
-#menu[hidden], #menu .screen[hidden] {
-  display: none;
-}
+#menu[hidden], #menu .screen[hidden] { display: none; }
 #menu .screen {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 14px;
-  width: 320px;
+  gap: 12px;
+  width: 340px;
+  padding: 28px;
+  border: 1px solid var(--border-strong);
+  border-radius: 18px;
+  background: rgba(18, 21, 29, 0.92);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
   text-align: center;
 }
-#menu h2 {
-  margin: 0 0 6px;
-  font-size: 32px;
-}
-#menu p {
-  margin: 0;
-  color: rgb(220, 205, 195);
-}
-#menu button {
-  padding: 10px;
-  font-size: 18px;
-  border: 2px solid rgb(120, 90, 80);
-  border-radius: 6px;
-  background: rgb(60, 35, 28);
-  color: #fff;
-  cursor: pointer;
-}
-#menu button:hover:not(:disabled) {
-  background: rgb(85, 50, 40);
-}
-#menu button:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-#menu button.primary {
-  background: rgb(150, 40, 25);
-  border-color: rgb(200, 80, 60);
-  font-weight: bold;
-}
-#menu button.primary:hover:not(:disabled) {
-  background: rgb(180, 55, 35);
-}
+#menu h2 { margin: 0 0 4px; font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+#menu p { margin: 0; color: var(--muted); }
+#menu button { font-size: 15px; padding: 12px; }
 #menu .field {
   display: flex;
   flex-direction: column;
   gap: 6px;
   text-align: left;
-  font-size: 15px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 #menu input {
-  padding: 8px;
-  font-size: 18px;
-  border-radius: 6px;
-  border: 2px solid rgb(120, 90, 80);
-  background: rgb(35, 20, 16);
-  color: #fff;
+  padding: 11px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 15px;
+  text-transform: none;
+  letter-spacing: normal;
 }
 #menu .modes {
   display: flex;
-  gap: 10px;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
 }
-#menu .modes button {
-  flex: 1;
-}
-#menu .modes button.selected {
-  border-color: #fff;
-  background: rgb(110, 60, 45);
-}
-#searchTime {
-  font-size: 28px;
-  font-variant-numeric: tabular-nums;
-}
-#leaveButton {
-  margin-bottom: 10px;
-  padding: 6px 10px;
-  cursor: pointer;
-}
+#menu .modes button { flex: 1; padding: 8px; border-color: transparent; background: transparent; color: var(--muted); }
+#menu .modes button.selected { background: var(--surface-2); border-color: var(--border-strong); color: var(--text); }
+#serverStatus { font-size: 12px; }
+#searchTime { font-size: 40px; font-weight: 700; color: var(--text) !important; font-variant-numeric: tabular-nums; }
+#resultTitle { font-size: 32px !important; }
 
-/* Messages over the game (connection lost, lobby full). */
+/* ---- Messages over the game (connection lost, lobby full) ------------- */
 #notice {
   position: absolute;
   inset: 0;
@@ -152,57 +299,36 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.65);
-  color: #fff;
-  font-family: sans-serif;
-  font-size: 24px;
+  gap: 16px;
+  background: rgba(8, 9, 13, 0.72);
+  backdrop-filter: blur(6px);
+  font-size: 20px;
+  font-weight: 600;
   text-align: center;
 }
-#notice[hidden] {
-  display: none;
-}
-#noticeButtons button {
-  margin: 0 8px;
-  padding: 8px 20px;
-  font-size: 18px;
-  cursor: pointer;
-}
-#worldWrapper {
-  position: relative;
-  border: rgb(0, 0, 0);
-  border-style: solid;
-  display: block;
-  margin: 0 auto;
-  width: 1080px;
-  height: 720px;
-  padding-left: 0;
-  padding-right: 0;
-  margin-left: auto;
-  margin-right: auto;
-}
-#sidebarLeft{
-  border: rgb(47, 0, 255);
-  border-style: solid;
-  border-radius: 10px;
-  min-width: 100px;
-  max-width: 200px;
-}
-#sidebarRight{
-  border: rgb(47, 0, 255);
-  border-style: solid;
-  border-radius: 10px;
-  min-width: 100px;
-  max-width: 200px;
-}
+#notice[hidden] { display: none; }
+#notice p { margin: 0; }
+#noticeButtons { display: flex; gap: 10px; }
 
-#wrapper{
-  display: flex;
-  flex-flow: row;
-}
-header{
+/* ---- Footer ----------------------------------------------------------- */
+.footer {
+  padding: 16px 28px 22px;
+  color: var(--muted);
+  font-size: 12px;
   text-align: center;
 }
-body {
-  background-color: rgb(59, 11, 3);
-  overflow: hidden;
+.footer a { color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
+
+/* ---- Narrow screens: panels go under the game --------------------------- */
+@media (max-width: 1500px) {
+  #wrapper { grid-template-columns: 220px minmax(0, 1fr) 240px; }
+}
+@media (max-width: 1100px) {
+  #wrapper { grid-template-columns: 1fr 1fr; }
+  #worldWrapper { grid-column: 1 / -1; order: -1; }
+}
+@media (max-width: 640px) {
+  #wrapper { grid-template-columns: 1fr; padding: 16px; }
+  .topbar { padding: 12px 16px; }
+  .tagline { display: none; }
 }
