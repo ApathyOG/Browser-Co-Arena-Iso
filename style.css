@@ -339,6 +339,69 @@ button.primary:hover:not(:disabled) { background: var(--accent-hover); border-co
 #worldWrapper input { -webkit-user-select: text; user-select: text; }
 button { touch-action: manipulation; }
 
+/* ---- Touch controls (shown in a match once the screen is touched) ------- */
+#touchControls { display: none; }
+body.touch.playing #touchControls {
+  display: block;
+  position: absolute;
+  inset: 0;
+  pointer-events: none; /* the arena under it gets the joystick and taps */
+}
+#stickBase {
+  position: absolute;
+  width: 112px;
+  height: 112px;
+  margin: -56px 0 0 -56px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-radius: 50%;
+  background: rgba(10, 12, 18, 0.25);
+}
+#stickBase[hidden] { display: none; }
+#stickKnob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 52px;
+  height: 52px;
+  margin: -26px 0 0 -26px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+}
+.touchButton {
+  position: absolute;
+  pointer-events: auto;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+  /* --charge: how full (set by the game); the ring fills clockwise. */
+  background:
+    radial-gradient(circle, rgba(16, 19, 27, 0.82) 62%, transparent 63%),
+    conic-gradient(var(--fill, #888) var(--charge, 100%), rgba(255, 255, 255, 0.12) 0);
+  opacity: 0.55;
+  transition: opacity 0.1s, transform 0.05s;
+}
+.touchButton.ready, #leapButton { opacity: 0.92; }
+.touchButton.pressed { transform: scale(0.92); opacity: 1; }
+.touchButton:hover:not(:disabled) { background:
+    radial-gradient(circle, rgba(16, 19, 27, 0.82) 62%, transparent 63%),
+    conic-gradient(var(--fill, #888) var(--charge, 100%), rgba(255, 255, 255, 0.12) 0); }
+#smashButton { --fill: rgb(225, 160, 70); width: 84px; height: 84px; font-size: 14px;
+  right: calc(20px + env(safe-area-inset-right)); bottom: calc(20px + env(safe-area-inset-bottom)); }
+#slashButton { --fill: rgb(90, 160, 235); width: 68px; height: 68px;
+  right: calc(118px + env(safe-area-inset-right)); bottom: calc(18px + env(safe-area-inset-bottom)); }
+#leapButton { --fill: rgb(255, 190, 80); --charge: 100%; width: 68px; height: 68px;
+  right: calc(30px + env(safe-area-inset-right)); bottom: calc(118px + env(safe-area-inset-bottom)); }
+
 /* ---- Phones (and very small windows): the game takes the whole screen ---- */
 #mobileHud, #closePanel { display: none; }
 #mobileHud {

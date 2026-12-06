@@ -48,6 +48,8 @@ let waitingToPlay = false;  // joined mid-round: watching (a bot plays for us) u
 let lastFrameMs = 0;
 let accumulator = 0;
 let lastMoveKey = '';
+let lastMoveSentMs = 0;
+const MOVE_RESEND_MS = 50; // a sweeping joystick changes direction at most 20 times a second
 let fpsAccumulator = { frames: 0, time: 0 };
 
 // Menu state.
@@ -471,6 +473,7 @@ function gameLoop(nowMs, id) {
   const localEvents = game.drainEvents();
   if (!online) renderer.addEvents(localEvents, nowMs); // online, events come from the server
   renderer.update(frameDt, nowMs);
+  updateTouchControls(game.players.get(localPlayerId));
   renderer.render(nowMs);
   updateHud(frameDt);
 
@@ -494,9 +497,11 @@ function sendLocalCommands() {
   // Held direction: only send when it changes, to keep network traffic low.
   const dir = input.moveDirection() || { x: 0, y: 0 };
   const moveKey = `${dir.x.toFixed(3)},${dir.y.toFixed(3)}`;
-  if (moveKey !== lastMoveKey) {
+  const stopping = dir.x === 0 && dir.y === 0;
+  if (moveKey !== lastMoveKey && (stopping || performance.now() - lastMoveSentMs >= MOVE_RESEND_MS)) {
     sendCommand({ type: 'move', x: dir.x, y: dir.y });
     lastMoveKey = moveKey;
+    lastMoveSentMs = performance.now();
   }
 
   if (input.consumeSmash()) sendCommand({ type: 'smash' });
@@ -510,6 +515,54 @@ function sendLocalCommands() {
       sendCommand({ type: 'leap', x: spot.x, y: spot.y });
     } else {
       sendCommand({ type: 'moveTo', x: spot.x, y: spot.y });
+    }
+  }
+
+  // Touch attack buttons: aimed by dragging (or a tap, for slash).
+  const me = game.players.get(localPlayerId);
+  for (const action of input.consumeActions()) {
+    const spot = me && touchTarget(action, me);
+    if (spot) sendCommand({ type: action.type, x: spot.x, y: spot.y });
+  }
+}
+
+// Where a touch attack lands. Slash: SLASH_RANGE along the drag, or for a
+// tap, at the nearest enemy in reach (else straight ahead). Leap: along the
+// drag, further the further you drag, up to LEAP_MAX_DISTANCE.
+function touchTarget(action, me) {
+  let dir = action.dir;
+  if (!dir) {
+    let best = null, bestD = SLASH_RANGE + 1;
+    for (const p of game.players.values()) {
+      if (p.team === me.team || p.knockedOut) continue;
+      const d = Math.hypot(p.x - me.x, p.y - me.y);
+      if (d < bestD && d > 0) { best = p; bestD = d; }
+    }
+    dir = best ? { x: (best.x - me.x) / bestD, y: (best.y - me.y) / bestD } : me.facing;
+  }
+  const reach = action.type === 'leap' ? Math.max(1, action.reach * LEAP_MAX_DISTANCE) : SLASH_RANGE;
+  const { sizeX, sizeY } = game.map;
+  return {
+    x: clamp(me.x + dir.x * reach, 0.5, sizeX - 0.5),
+    y: clamp(me.y + dir.y * reach, 0.5, sizeY - 0.5),
+  };
+}
+
+// Touch controls: the aim preview while a button is dragged, and how full
+// each attack button's charge is.
+function updateTouchControls(me) {
+  const touch = Input.touchMode;
+  if (renderer.hideChargeBars !== touch) { renderer.hideChargeBars = touch; renderer.dirty = true; }
+  if (!touch || !me) return;
+  const aim = input.currentAim();
+  renderer.setAim(aim ? { type: aim.type, from: me, to: touchTarget(aim, me) } : null);
+  for (const [id, value, cost] of [['slashButton', me.slashCharge, SLASH_CHARGE_COST], ['smashButton', me.smashCharge, SMASH_CHARGE_COST]]) {
+    const b = document.getElementById(id);
+    const pct = `${Math.floor(value)}%`;
+    if (b.dataset.charge !== pct) {
+      b.dataset.charge = pct;
+      b.style.setProperty('--charge', pct);
+      b.classList.toggle('ready', value >= cost);
     }
   }
 }

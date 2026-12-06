@@ -27,6 +27,8 @@ class Renderer {
     this.pendingHitEffects = []; // [{at, event}] hits to show once the blade arrives
     this.chargeFlash = {};     // 'slash' / 'smash' -> time a "not enough charge" flash ends
     this.message = null;       // a note along the top of the view (see setMessage)
+    this.aim = null;           // touch attack being aimed: { type, from, to } (see setAim)
+    this.hideChargeBars = false; // touch screens show charge on the buttons instead
     this.dirty = true;
     this.resize();
 
@@ -90,6 +92,47 @@ class Renderer {
 
   localPlayer() {
     return this.game.players.get(this.localPlayerId);
+  }
+
+  // Preview where a touch attack being dragged will go (null: none).
+  setAim(aim) {
+    const key = aim ? `${aim.type},${aim.to.x.toFixed(2)},${aim.to.y.toFixed(2)},${aim.from.x.toFixed(2)},${aim.from.y.toFixed(2)}` : '';
+    if (key === this.aimKey) return;
+    this.aimKey = key;
+    this.aim = aim;
+    this.dirty = true;
+  }
+
+  // A dashed line from the player to the aim point, and for a leap, a ring
+  // where you'll land.
+  drawAim(ctx, project) {
+    const { type, from, to } = this.aim;
+    const color = type === 'leap' ? 'rgba(255, 190, 80, 0.95)' : 'rgba(120, 190, 255, 0.95)';
+    const z = Math.max(0, from.z) + 0.05;
+    const a = project(from.x, from.y, z);
+    const groundZ = this.map.inBounds(Math.floor(to.x), Math.floor(to.y)) ? this.map.heights[Math.floor(to.x)][Math.floor(to.y)] : 0;
+    const b = project(to.x, to.y, type === 'leap' ? groundZ + 0.05 : z);
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    ctx.setLineDash([18, 14]);
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = color;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    ctx.setLineDash([]);
+    if (type === 'leap') {
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      for (let i = 0; i <= 32; i++) {
+        const t = (i / 32) * Math.PI * 2;
+        const p = project(to.x + Math.cos(t) * 0.6, to.y + Math.sin(t) * 0.6, groundZ + 0.05);
+        if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   // Show a note along the top of the view until it's set to null.
@@ -387,10 +430,11 @@ class Renderer {
     }
 
     this.drawEffects(now);
+    if (this.aim) this.drawAim(ctx, project);
     for (const p of shown) this.drawHealthBar(p);
     this.drawDamageNumbers(now, shown);
     ctx.restore();
-    this.drawChargeBars(now);
+    if (!this.hideChargeBars) this.drawChargeBars(now);
     this.drawRoundBanner(now);
     if (this.message) this.drawStrip(this.message);
   }
