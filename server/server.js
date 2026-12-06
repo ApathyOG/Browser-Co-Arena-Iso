@@ -24,6 +24,11 @@
 //   TRUST_PROXY=1     behind a hosting platform's proxy: take the player's
 //                     address from X-Forwarded-For (otherwise everyone would
 //                     seem to come from the proxy's address)
+//   DRAIN_SECONDS     on shutdown, how long running matches may take to finish
+//                     (default 300; see "Restarting" below)
+//   RECONNECT_SECONDS how long a dropped player's place is kept (default 30)
+//
+// GET /healthz answers 200 with load figures (503 while shutting down).
 //
 // Lag handling: each command a client sends carries a sequence number and the
 // client's own step count. The server replies (in every state message) with
@@ -35,6 +40,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const perfHooks = require('perf_hooks');
 const { acceptWebSocket } = require('./websocket');
 const { Lobby } = require('./Lobby');
 const { Matchmaker } = require('./Matchmaker');
@@ -49,6 +55,7 @@ const MAX_LOBBIES = Number(process.env.MAX_LOBBIES) || 50;
 const MAX_CONNECTIONS = Number(process.env.MAX_CONNECTIONS) || 400;
 const MAX_PER_ADDRESS = Number(process.env.MAX_PER_ADDRESS) || 8;
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';
+const DRAIN_SECONDS = Number(process.env.DRAIN_SECONDS) || 300;
 // A real player sends a few messages a second (direction changes, clicks).
 // Far more than that is a broken or hostile client: it gets disconnected.
 const MAX_MESSAGES_PER_SECOND = 60;
@@ -114,7 +121,7 @@ const sessions = new Set();
 function statusMessage() {
   let playing = 0;
   for (const lobby of [...publicLobbies, ...privateLobbies.values()]) playing += lobby.humanCount();
-  return { t: 'status', searching: matchmaker.searching(), playing };
+  return { t: 'status', searching: matchmaker.searching(), playing, restarting: draining };
 }
 setInterval(() => {
   const data = JSON.stringify(statusMessage());
@@ -163,6 +170,7 @@ function handleConnection(conn) {
   //   { t: 'cancelQueue' }         stop waiting in line
   //   { t: 'join', lobby, mode, name }  join a private lobby by name
   //   { t: 'leave' }               leave the current match, back to the menu
+  //   { t: 'rejoin', token }       back after a dropped connection (see Lobby.js)
   //   { t: 'cmd', cmd, seq, step } a game command (see Game.js)
   function onMessage(text) {
     if (conn.closed) return;
@@ -171,7 +179,12 @@ function handleConnection(conn) {
     if (!msg || typeof msg !== 'object') return;
     const busy = session.lobby || session.queuedMode;
 
-    if (msg.t === 'queue' && !busy) {
+    if (draining && (msg.t === 'queue' || msg.t === 'join') && !busy) {
+      session.send({ t: 'full', reason: RESTARTING });
+    } else if (msg.t === 'rejoin' && !busy) {
+      const back = [...publicLobbies, ...privateLobbies.values()].some((l) => l.rejoin(session, msg.token));
+      if (!back) session.send({ t: 'rejoinFailed' });
+    } else if (msg.t === 'queue' && !busy) {
       session.name = cleanName(msg.name);
       if (!matchmaker.enqueue(session, String(msg.mode))) {
         session.send({ t: 'full', reason: 'That match type is not available.' });
@@ -204,10 +217,90 @@ function handleConnection(conn) {
   conn.on('close', () => delayed(() => {
     sessions.delete(session);
     matchmaker.cancel(session);
-    if (session.lobby) session.lobby.leave(session);
+    if (session.lobby) session.lobby.leave(session, { dropped: true });
     matchmaker.pump();
   }));
 }
+
+// ---------------------------------------------------------------------------
+// Load, for the health check: how busy the server's event loop is. Every
+// lobby runs its game on this one thread, so this is what fills up first.
+
+const loopDelay = perfHooks.monitorEventLoopDelay({ resolution: 10 });
+loopDelay.enable();
+let load = { cpuPercent: 0, loopDelayP99Ms: 0 };
+let lastCpu = process.cpuUsage(), lastLoadAt = performance.now();
+setInterval(() => {
+  const cpu = process.cpuUsage(lastCpu), now = performance.now();
+  load = {
+    cpuPercent: Math.round(((cpu.user + cpu.system) / 1000 / (now - lastLoadAt)) * 100),
+    loopDelayP99Ms: Math.round(loopDelay.percentile(99) / 1e6),
+  };
+  lastCpu = process.cpuUsage();
+  lastLoadAt = now;
+  loopDelay.reset();
+}, 5000);
+
+function health() {
+  let players = 0;
+  for (const lobby of [...publicLobbies, ...privateLobbies.values()]) players += lobby.humanCount();
+  return {
+    ok: !draining,
+    draining,
+    lobbies: lobbyCount(),
+    maxLobbies: MAX_LOBBIES,
+    players,
+    connections: connectionCount,
+    ...load, // over the last 5 seconds
+    uptimeSeconds: Math.round(process.uptime()),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Restarting without cutting matches short. When the host stops the server
+// (SIGTERM on a redeploy, or Ctrl+C), it stops taking new players, closes
+// lobbies that haven't started a match, lets running matches finish, and
+// exits once none are left (or after DRAIN_SECONDS at the latest). The health
+// check answers 503 meanwhile, so the host sends new players elsewhere.
+
+const RESTARTING = 'The server is restarting. Try again in a minute.';
+let draining = false;
+let drainStarted = 0;
+
+function startDraining(signal) {
+  if (draining) {
+    console.log(`${signal} again: stopping now`);
+    process.exit(0);
+  }
+  draining = true;
+  drainStarted = Date.now();
+  console.log(`${signal}: finishing running matches (up to ${DRAIN_SECONDS} s), then stopping. ` +
+    'Send it again to stop at once.');
+  for (const session of sessions) {
+    if (session.queuedMode) {
+      matchmaker.cancel(session);
+      session.send({ t: 'full', reason: RESTARTING });
+    }
+  }
+  const sweep = () => {
+    const overtime = Date.now() - drainStarted > DRAIN_SECONDS * 1000;
+    for (const lobby of [...publicLobbies, ...privateLobbies.values()]) {
+      if (!overtime && !lobby.idle()) continue;
+      lobby.broadcast({ t: 'error', message: RESTARTING });
+      lobby.close();
+    }
+    if (!lobbyCount()) {
+      console.log('no matches left: stopping');
+      // A moment for the last messages to go out.
+      setTimeout(() => process.exit(0), 300 + LAG_MS);
+      return;
+    }
+    setTimeout(sweep, 1000);
+  };
+  sweep();
+}
+process.on('SIGTERM', () => startDraining('SIGTERM'));
+process.on('SIGINT', () => startDraining('SIGINT'));
 
 // ---------------------------------------------------------------------------
 // HTTP: static files
@@ -228,6 +321,13 @@ const isPrivate = (rel) => {
 };
 
 const server = http.createServer((req, res) => {
+  // Health check for the hosting platform (and a quick look at the load).
+  if (req.url === '/healthz') {
+    const h = health();
+    res.writeHead(h.ok ? 200 : 503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(h));
+    return;
+  }
   let urlPath;
   try {
     urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname);
@@ -266,7 +366,7 @@ function clientAddress(req) {
   return (forwarded ? String(forwarded).split(',')[0].trim() : req.socket.remoteAddress) || '?';
 }
 
-server.on('upgrade', (req, socket) => {
+server.on('upgrade', (req, socket, head) => {
   let pathname;
   try { pathname = new URL(req.url, 'http://x').pathname; } catch { pathname = null; }
   if (pathname !== '/ws') {
@@ -290,6 +390,9 @@ server.on('upgrade', (req, socket) => {
     else perAddress.delete(address);
   });
   handleConnection(conn);
+  // Data that came in the same packet as the request (a client that didn't
+  // wait for our answer before sending its first message).
+  if (head && head.length) conn.onData(head);
 });
 
 server.listen(PORT, HOST, () => {

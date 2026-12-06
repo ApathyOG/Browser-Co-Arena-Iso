@@ -11,8 +11,16 @@
 //   keep going one after another.
 //
 // People are "sessions" (see server.js): { send(msg), name, lobby, playerId }.
+//
+// Dropped connections: if someone's connection dies mid-match, a bot plays
+// their character and their place is kept for RECONNECT_SECONDS. Their page
+// reconnects and sends the secret rejoin token it got with its welcome, and
+// they carry on where the bot left off.
+
+const crypto = require('crypto');
 
 const SNAPSHOT_EVERY = 3; // simulation steps between snapshots (60 Hz / 3 = 20 per second)
+const RECONNECT_SECONDS = Number(process.env.RECONNECT_SECONDS) || 30;
 
 class Lobby {
   // sim: the shared game code; delayed(fn): runs fn after any fake lag;
@@ -29,6 +37,8 @@ class Lobby {
     this.clients = new Map(); // playerId -> session
     this.bots = new Map();    // playerId -> Bot
     this.waiting = new Map(); // playerId -> name: joined mid-round, their bot plays until the round ends
+    this.tokens = new Map();  // playerId -> rejoin token of whoever has that place
+    this.reserved = new Map(); // playerId -> { token, name, until }: dropped, may come back
     this.acks = {};           // playerId -> { seq, offset } (see the top of server.js)
     this.result = null;       // public lobbies: how the match ended, once it has
     for (const id of this.game.players.keys()) this.bots.set(id, new sim.Bot(this.game, id));
@@ -42,8 +52,14 @@ class Lobby {
     console.log(`lobby "${name}" created (${this.mode}${isPublic ? ', public' : ''})`);
   }
 
+  // Places nobody has: played by a bot, not promised to a newcomer or kept
+  // for someone reconnecting.
+  freeIds() {
+    return [...this.bots.keys()].filter((id) => !this.waiting.has(id) && !this.reserved.has(id));
+  }
+
   freePlaces() {
-    return [...this.bots.keys()].filter((id) => !this.waiting.has(id)).length;
+    return this.freeIds().length;
   }
 
   // Can the matchmaker put someone in here? Only while still gathering players.
@@ -55,6 +71,14 @@ class Lobby {
     return this.clients.size;
   }
 
+  // During a restart (see server.js): can this lobby be closed now without
+  // cutting a match short? A public match that just ended closes itself,
+  // after sending everyone their result.
+  idle() {
+    const phase = this.game.phase;
+    return phase === 'waiting' || phase === 'countdown' || (phase === 'matchOver' && !this.isPublic);
+  }
+
   // Give a newcomer the place of a bot, on the team with the fewest people,
   // and send them the welcome. Returns false if there's no room.
   // In the middle of a round the bot keeps fighting until the round is over
@@ -63,7 +87,7 @@ class Lobby {
     if (this.closed) return false;
     const humansOnTeam = (team) =>
       [...this.clients.keys()].filter((id) => this.game.players.get(id).team === team).length;
-    const free = [...this.bots.keys()].filter((id) => !this.waiting.has(id)).map((id) => this.game.players.get(id));
+    const free = this.freeIds().map((id) => this.game.players.get(id));
     if (!free.length) return false;
     free.sort((a, b) => humansOnTeam(a.team) - humansOnTeam(b.team) || a.team - b.team);
     const player = free[0];
@@ -71,16 +95,62 @@ class Lobby {
     this.clients.set(player.id, session);
     session.lobby = this;
     session.playerId = player.id;
+    this.tokens.set(player.id, crypto.randomBytes(16).toString('hex'));
     this.waiting.set(player.id, session.name || player.id);
     if (!this.roundInProgress()) this.takeOver(player.id);
     else console.log(`lobby "${this.name}": ${session.name || player.id} joined as ${player.id}, playing from the next round`);
     this.updateJoined();
-    session.send({
-      t: 'welcome', playerId: player.id, lobby: this.isPublic ? null : this.name, mode: this.mode,
-      waiting: this.waiting.has(player.id), // joined mid-round: watching until it ends
-      snap: this.snapshotFor(player.id),
-    });
+    this.sendWelcome(session);
     return true;
+  }
+
+  sendWelcome(session) {
+    const id = session.playerId;
+    session.send({
+      t: 'welcome', playerId: id, lobby: this.isPublic ? null : this.name, mode: this.mode,
+      waiting: this.waiting.has(id), // joined mid-round: watching until it ends
+      rejoinToken: this.tokens.get(id), // to get this place back after a dropped connection
+      snap: this.snapshotFor(id),
+    });
+  }
+
+  // Someone whose connection dropped is back (token from their welcome).
+  // Returns false if their place isn't being kept (any more).
+  rejoin(session, token) {
+    if (this.closed || typeof token !== 'string') return false;
+    // Their old connection may not have been noticed as gone yet (a reloaded
+    // page often reconnects first): the token proves it's them, so the new
+    // connection takes the place over and the old one is cut loose.
+    for (const [id, t] of this.tokens) {
+      if (t !== token || !this.clients.has(id)) continue;
+      const old = this.clients.get(id);
+      old.lobby = null;
+      old.playerId = null;
+      old.send({ t: 'error', message: 'You joined this match from another tab or connection.' });
+      this.clients.set(id, session);
+      session.lobby = this;
+      session.playerId = id;
+      session.name = this.game.players.get(id).name;
+      delete this.acks[id]; // the new page counts its commands from scratch
+      this.sendWelcome(session);
+      console.log(`lobby "${this.name}": ${session.name} reconnected as ${id}`);
+      return true;
+    }
+    for (const [id, r] of this.reserved) {
+      if (r.token !== token) continue;
+      this.reserved.delete(id);
+      this.tokens.set(id, token); // the same token works again if they drop again
+      this.clients.set(id, session);
+      session.lobby = this;
+      session.playerId = id;
+      session.name = r.name;
+      this.waiting.set(id, r.name);
+      this.takeOver(id); // carries on with the character as the bot left it
+      this.sendWelcome(session);
+      console.log(`lobby "${this.name}": ${r.name} reconnected as ${id}`);
+      return true;
+    }
+    return false;
   }
 
   roundInProgress() {
@@ -102,24 +172,53 @@ class Lobby {
   }
 
   // Someone leaves (back to the menu, or disconnected): a bot takes over.
-  leave(session) {
+  // dropped: the connection died (rather than leaving on purpose), so their
+  // place is kept for a while in case they reconnect.
+  leave(session, { dropped = false } = {}) {
     const playerId = session.playerId;
     if (session.lobby !== this) return;
     session.lobby = null;
     session.playerId = null;
     if (this.closed || !this.clients.delete(playerId)) return;
     delete this.acks[playerId];
+    const token = this.tokens.get(playerId);
+    this.tokens.delete(playerId);
     if (this.waiting.delete(playerId)) { // never took over: their bot is still playing
       console.log(`lobby "${this.name}": ${playerId} left before playing`);
     } else {
       const player = this.game.players.get(playerId);
-      player.name = playerId;
       player.setInputDirection(0, 0);
+      player.target = null;
       this.bots.set(playerId, new this.sim.Bot(this.game, playerId));
-      console.log(`lobby "${this.name}": ${playerId} left`);
+      // (Not while still gathering players: nothing to lose, and the place
+      // is better given to someone new.)
+      if (dropped && this.game.phase !== 'waiting') {
+        this.reserved.set(playerId, { token, name: player.name, until: Date.now() + RECONNECT_SECONDS * 1000 });
+        console.log(`lobby "${this.name}": ${playerId} dropped; keeping their place for ${RECONNECT_SECONDS} s`);
+      } else {
+        player.name = playerId;
+        console.log(`lobby "${this.name}": ${playerId} left`);
+      }
     }
     this.updateJoined();
-    if (!this.clients.size) this.close();
+    this.closeIfEmpty();
+  }
+
+  // Nobody here and nobody coming back: done.
+  closeIfEmpty() {
+    if (!this.clients.size && !this.reserved.size) this.close();
+  }
+
+  // Kept places whose time is up go to the bots for good.
+  expireReservations() {
+    const now = Date.now();
+    for (const [id, r] of this.reserved) {
+      if (r.until > now) continue;
+      this.reserved.delete(id);
+      this.game.players.get(id).name = id;
+      console.log(`lobby "${this.name}": ${r.name} didn't come back; ${id} stays a bot`);
+    }
+    this.closeIfEmpty();
   }
 
   updateJoined() {
@@ -165,6 +264,8 @@ class Lobby {
   }
 
   tick() {
+    if (this.reserved.size) this.expireReservations();
+    if (this.closed) return;
     const now = performance.now();
     this.accumulator += Math.min(now - this.lastTime, 250);
     this.lastTime = now;

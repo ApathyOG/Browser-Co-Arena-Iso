@@ -1,0 +1,11 @@
+.git
+.gitignore
+.gitattributes
+.dockerignore
+Dockerfile
+DEPLOY.md
+.claude
+.vscode
+.idea
+node_modules
+*.log

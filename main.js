@@ -20,6 +20,9 @@ const MAX_ONLINE_FRAME_TIME = 2;
 const MAX_REPLAY_STEPS = 2 * SIM_RATE; // give up predicting past this much lag (2 s)
 const MAX_SMOOTHED_ERROR = 1.5; // tiles; bigger corrections (respawns) snap instead
 const MENU_MODES = ['1v1', '2v2'];
+const RECONNECT_FOR_MS = 25000; // keep trying this long after the connection drops mid-match
+                                // (the server keeps your place for 30 s)
+const REJOIN_KEY = 'arenaRejoin'; // sessionStorage: rejoin token of the match we're in
 
 // Online lag handling ("client-side prediction with server reconciliation"):
 // your own commands take effect here at once, and also go to the server
@@ -51,6 +54,8 @@ let fpsAccumulator = { frames: 0, time: 0 };
 let menuMode = MENU_MODES.includes(params.get('mode')) ? params.get('mode') : '1v1';
 let searchStart = 0;
 let searchTimer = null;
+let reconnecting = false;
+let afterRejoinFailed = null; // what to do if the server can't take us back
 
 async function startGame() {
   input = new Input(document.getElementById('game'));
@@ -66,8 +71,18 @@ async function startGame() {
     showMenu('main');
     return;
   }
-  if (params.has('lobby')) joinPrivate(params.get('lobby'));
-  else showMenu('main');
+  const carryOn = () => {
+    if (params.has('lobby')) joinPrivate(params.get('lobby'));
+    else showMenu('main');
+  };
+  // Reloaded the page mid-match? Try to get back in.
+  const token = sessionStorage.getItem(REJOIN_KEY);
+  if (token) {
+    afterRejoinFailed = carryOn;
+    socket.send(JSON.stringify({ t: 'rejoin', token }));
+  } else {
+    carryOn();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -193,9 +208,20 @@ function connect() {
 function onMessage(msg) {
   switch (msg.t) {
     case 'status': {
+      if (msg.restarting) {
+        setServerStatus('The server is restarting · try again in a minute', false);
+        break;
+      }
       const s = msg.searching || {};
       const looking = MENU_MODES.map((m) => `${s[m] || 0} looking for ${m}`).join(' · ');
       setServerStatus(`Online · ${looking} · ${msg.playing} playing`, true);
+      break;
+    }
+    case 'rejoinFailed': {
+      sessionStorage.removeItem(REJOIN_KEY);
+      const then = afterRejoinFailed;
+      afterRejoinFailed = null;
+      if (then) then();
       break;
     }
     case 'queued':
@@ -229,13 +255,51 @@ function onConnectionLost() {
   socket = null;
   connectionLost = true;
   if (online) {
-    showNotice('Lost the connection to the server.', [
-      { label: 'Reconnect', action: () => location.reload() },
-    ]);
+    reconnect();
   } else {
     setServerStatus('Lost the connection to the server · practice only', false);
     if (!document.getElementById('menuSearch').hidden) showMenu('main');
   }
+}
+
+// Mid-match: keep trying to reconnect, and ask for our place back.
+async function reconnect() {
+  if (reconnecting) return;
+  reconnecting = true;
+  const giveUp = () => {
+    reconnecting = false;
+    sessionStorage.removeItem(REJOIN_KEY);
+    stopGame();
+    showMenu('main');
+    hideNotice();
+    if (!socket) setServerStatus('Lost the connection to the server · practice only', false);
+  };
+  showNotice('Connection lost · reconnecting…', [{ label: 'Back to menu', action: giveUp }]);
+  const token = sessionStorage.getItem(REJOIN_KEY);
+  const deadline = performance.now() + RECONNECT_FOR_MS;
+  while (reconnecting && performance.now() < deadline) {
+    try {
+      await connect();
+    } catch {
+      await new Promise((r) => setTimeout(r, 2000));
+      continue;
+    }
+    if (!reconnecting) return; // gave up meanwhile (the new connection serves the menu)
+    reconnecting = false;
+    afterRejoinFailed = () => {
+      giveUp();
+      showNotice('Your place in that match is gone (it ended, or you were away too long).',
+        [{ label: 'OK', action: hideNotice }]);
+    };
+    socket.send(JSON.stringify({ t: 'rejoin', token }));
+    return;
+  }
+  if (!reconnecting) return;
+  reconnecting = false;
+  showNotice("Couldn't reach the server.", [
+    { label: 'Reload', action: () => location.reload() },
+    { label: 'Back to menu', action: giveUp },
+  ]);
 }
 
 // ---------------------------------------------------------------------------
@@ -259,6 +323,9 @@ function startOffline(mode) {
 // The server put us in a match (msg is its welcome).
 function startOnline(msg) {
   online = true;
+  connectionLost = false;
+  afterRejoinFailed = null;
+  if (msg.rejoinToken) sessionStorage.setItem(REJOIN_KEY, msg.rejoinToken);
   bots = [];
   game = Game.createMatch(TileMap.arena(), msg.mode);
   game.authoritative = false; // the server decides hits, rounds and phases
@@ -295,6 +362,7 @@ function begin() {
 function stopGame() {
   loopId++; // the running loop sees this and stops
   online = false;
+  sessionStorage.removeItem(REJOIN_KEY); // that match is behind us
   waitingToPlay = false;
   bots = [];
   document.getElementById('leaveButton').hidden = true;
